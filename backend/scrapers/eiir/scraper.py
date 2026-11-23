@@ -104,6 +104,19 @@ class EiirScraper:
 
                     records = parse_results(html)
 
+                    # ⚠️ SCREENSHOT THE RESULTS PAGE NOW — BEFORE ANY DETAIL
+                    # PAGE IS OPENED. _enrich_with_details() navigates this
+                    # same tab into every result's case page, so a screenshot
+                    # taken after it captured whichever stranger happened to
+                    # be the LAST row (e.g. "Matthew Robert Towler" for a
+                    # "Robert Towler" search), not the results list. Since CAT
+                    # began filing this image into the case vault as AML
+                    # evidence (2026-10-25) that put non-clients' case pages
+                    # on client files and hid the other results (AML returns,
+                    # Nov 2026). The evidence AML file is the results page:
+                    # every hit for the name, with the count.
+                    result.screenshot_url = self._capture_screenshot(page)
+
                     # Zero records is a legitimate, successful outcome (nobody
                     # by this name is on the register) — NOT an error. It used
                     # to set result.error here, which made a clean "not on
@@ -119,14 +132,6 @@ class EiirScraper:
                             self._enrich_with_details(page, records)
                         result.records = records
 
-                    try:
-                        screenshot_bytes = page.screenshot(full_page=True)
-                        ts = time.strftime("%Y%m%d_%H%M%S")
-                        ss_name = f"eiir_{ts}.png"
-                        result.screenshot_url = upload_screenshot_to_s3_sync(screenshot_bytes, ss_name)
-                    except Exception as e:
-                        logger.warning("EIIR screenshot upload failed: %s", e)
-
                     self._compute_verdict(result, target_dob)
                     return result
 
@@ -137,6 +142,19 @@ class EiirScraper:
             logger.error("EIIR scrape failed: %s", e, exc_info=True)
             result.error = str(e)
             return result
+
+    @staticmethod
+    def _capture_screenshot(page) -> Optional[str]:
+        """Full-page screenshot of whatever `page` shows now, uploaded to S3.
+        Returns its URL, or None if the capture or upload failed (never raises
+        — a missing screenshot must not fail the search)."""
+        try:
+            screenshot_bytes = page.screenshot(full_page=True)
+            ts = time.strftime("%Y%m%d_%H%M%S")
+            return upload_screenshot_to_s3_sync(screenshot_bytes, f"eiir_{ts}.png")
+        except Exception as e:
+            logger.warning("EIIR screenshot upload failed: %s", e)
+            return None
 
     def _enrich_with_details(self, page, records: list[EiirRecord]) -> None:
         """
@@ -171,6 +189,8 @@ class EiirScraper:
                     record.court = key_fields["court"]
                 if key_fields["case_number"] and not record.case_number:
                     record.case_number = key_fields["case_number"]
+                if key_fields["date_of_order"] and not record.date_of_order:
+                    record.date_of_order = key_fields["date_of_order"]
                 if key_fields["status"] and not record.status:
                     record.status = key_fields["status"]
             except Exception as e:

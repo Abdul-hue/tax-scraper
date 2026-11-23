@@ -146,7 +146,16 @@ def _row_to_record(headers: list[str], cells, cell_text: list[str], detail_url: 
 
 def _assign_by_header(record: EiirRecord, header: str, value: str) -> None:
     h = header.lower()
-    if "name" in h:
+    # ⚠️ "BIRTH DATE" IS NOT AN ORDER DATE. The live results table's columns
+    # are Name | Birth date | Trading details | Postcode, and the generic
+    # "date" rule below used to file the person's DOB as `date_of_order` —
+    # which CAT's drafter then showed as an IVA's order date. It must be
+    # checked before "date". Normalised to ISO like the detail page's DOB, so
+    # the verdict can match on it even if a detail page fails to load. A
+    # non-date ("No Date of Birth Found") is left blank, as on the detail page.
+    if "birth" in h:
+        record.date_of_birth = normalise_dob(value) or ""
+    elif "name" in h:
         record.name = value
     elif "type" in h:
         record.insolvency_type = value
@@ -200,36 +209,66 @@ def parse_detail(html: str) -> dict:
     return fields
 
 
+#: Detail-page labels that carry the order date: "Order date" on bankruptcies
+#: and DROs, "Arrangement date" on IVAs. "Notification date" (IVAs) is when the
+#: register was told, not the order — never this.
+_ORDER_DATE_LABELS = ("order date", "arrangement date", "date of order")
+
+
 def extract_key_fields(detail_fields: dict) -> dict:
     """
     Reduce a raw detail-page dict to the canonical fields the matcher needs.
     Returns: {dob: str|None (ISO), insolvency_type: str, court: str,
-              case_number: str, status: str, last_known_address: str,
-              insolvency_practitioner: str}.
+              case_number: str, date_of_order: str, status: str,
+              last_known_address: str, insolvency_practitioner: str}.
+
+    ⚠️ MATCH LABELS, NOT LOOSE SUBSTRINGS. The live case page (Nov 2026) has,
+    per type:
+
+      Bankruptcy: ... Last known address | Case name | Type | Court | Number |
+                  Year | Order date | Status | Case description | <IS office:
+                  Insolvency Service office, Contact, Address, Postcode, ...>
+      DRO:        as bankruptcy, without Court
+      IVA:        ... Last known address | Case name | Type | Arrangement date |
+                  Status | Notification date | Main insolvency practitioner |
+                  Firm | Address | Telephone | <IS office: ... Address ...>
+
+    The old substring rules let a LATER label overwrite an earlier one:
+      * any "address" -> last_known_address, so the person's address was
+        replaced by the IP firm's / Insolvency Service office's ("The
+        Insolvency Service, Met Office, Fitzroy Road, Exeter");
+      * any "case" -> case_number, so it held "Case name" ("Jane Doe -
+        Individual Voluntary Arrangement") or, on bankruptcies, the whole
+        "Case description" paragraph that follows "Number".
+    The register gives IVAs no case number, so theirs stays "" (CAT shows
+    "Not stated") rather than borrowing the case name.
     """
     out = {
         "dob": None,
         "insolvency_type": "",
         "court": "",
         "case_number": "",
+        "date_of_order": "",
         "status": "",
         "last_known_address": "",
         "insolvency_practitioner": "",
     }
     for key, value in detail_fields.items():
-        k = key.lower()
+        k = " ".join(key.lower().split())
         if "birth" in k:
             out["dob"] = normalise_dob(value)
-        elif "type" in k and "case" not in k:
+        elif k == "last known address":
+            out["last_known_address"] = value
+        elif k in ("type", "insolvency type", "case type"):
             out["insolvency_type"] = value
+        elif k in ("number", "case number", "court number"):  # before "court"
+            out["case_number"] = value
         elif "court" in k:
             out["court"] = value
-        elif "case" in k or "number" in k:
-            out["case_number"] = value
-        elif "status" in k:
+        elif k in _ORDER_DATE_LABELS:
+            out["date_of_order"] = value
+        elif k == "status":
             out["status"] = value
-        elif "address" in k:
-            out["last_known_address"] = value
         elif "practitioner" in k or "trustee" in k or "supervisor" in k:
             out["insolvency_practitioner"] = value
     return out
