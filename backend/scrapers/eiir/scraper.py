@@ -8,7 +8,10 @@ from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeo
 
 from .models import EiirQuery, EiirResult, EiirRecord
 from .parser import (
+    is_results_page,
     parse_results,
+    parse_next_page_url,
+    parse_total_records,
     parse_detail,
     extract_key_fields,
     normalise_dob,
@@ -25,6 +28,30 @@ USER_AGENT = (
     "AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/122.0.0.0 Safari/537.36"
 )
+
+#: The register shows 10 results a page. It used to read page 1 only, so a
+#: "John Smith" search (148 results) saw 10 of them and a client on page 2+
+#: came back "not_on_register" — a false clear. Every page is now read, until
+#: PAGE_TIME_BUDGET_SECONDS have passed since the search began; a page takes
+#: ~2s live (Dec 2026). The rest of CAT's 60s API timeout (`API_TIMEOUT_EIIR`)
+#: is left for the matches' case pages and closing the browser. The register
+#: cannot be searched by DOB — its form has one box, the name.
+PAGE_TIME_BUDGET_SECONDS = 45
+
+#: A backstop only, should the "Next" link ever loop: 1,000 results.
+MAX_RESULT_PAGES = 100
+
+#: Pause before retrying a page the site answered with its error page.
+RETRY_PAUSE_SECONDS = 2
+
+#: Case pages opened for results whose results-table DOB does NOT match the
+#: client's (near hits, strangers). A result whose table DOB matches is always
+#: opened — that is what the verdict reads. Near hits are opened only for a
+#: one-page search (the old behaviour) or a DOB-less one: a 10-page search
+#: plus 10 near-hit case pages measured 62s live (Dec 2026), over CAT's 60s.
+#: A blank table DOB ("No Date of Birth Found") is a near hit too — its case
+#: page says the same (checked live, Dec 2026), so it can never match.
+MAX_NEAR_HIT_DETAILS = 10
 
 
 class EiirScraper:
@@ -71,6 +98,9 @@ class EiirScraper:
             return result
 
         logger.info("Starting EIIR search for '%s' (dob=%s)", search_term, target_dob or "none")
+        # From here, not from page 2: browser start-up and the search itself
+        # count against CAT's 60s too.
+        page_deadline = time.monotonic() + PAGE_TIME_BUDGET_SECONDS
 
         # Always follow detail pages when we need a DOB-based verdict.
         follow = query.follow_details or bool(target_dob)
@@ -85,18 +115,23 @@ class EiirScraper:
                 page = context.new_page()
 
                 try:
-                    page.goto(SEARCH_URL, wait_until="commit", timeout=45000)
-                    page.wait_for_selector("input#searchTerm", timeout=20000)
-
-                    page.fill("input#searchTerm", search_term)
-                    page.click("button#searchButton")
-
-                    try:
-                        page.wait_for_load_state("networkidle", timeout=20000)
-                    except PlaywrightTimeoutError:
-                        logger.warning("Network did not go idle after search submit — continuing")
-
-                    html = page.content()
+                    # ⚠️ AN ERROR PAGE IS NOT "NOBODY FOUND". The site
+                    # intermittently answers with "The specified URL cannot be
+                    # found." (see parser.is_results_page); read as zero
+                    # results it was a false "not_on_register". Retry once,
+                    # then fail the search so CAT asks for a re-run.
+                    for attempt in (1, 2):
+                        html = self._submit_search(page, search_term)
+                        if is_results_page(html):
+                            break
+                        logger.warning("EIIR search for '%s' returned a non-results page "
+                                       "(attempt %d, %d bytes)", search_term, attempt, len(html))
+                        if attempt == 1:
+                            time.sleep(RETRY_PAUSE_SECONDS)
+                    else:
+                        result.error = ("The Insolvency Register returned an error page instead of "
+                                        "results — re-run the search.")
+                        return result
 
                     os.makedirs("debug", exist_ok=True)
                     with open("debug/eiir_last.html", "w", encoding="utf-8") as f:
@@ -117,6 +152,14 @@ class EiirScraper:
                     # every hit for the name, with the count.
                     result.screenshot_url = self._capture_screenshot(page)
 
+                    result.total_records = parse_total_records(html)
+                    records, result.pages_read, result.truncated, page_failed = (
+                        self._read_further_pages(page, html, records, page_deadline))
+                    # Belt and braces: fewer rows than the register's own count
+                    # means something was missed, however it happened.
+                    if result.total_records and len(records) < result.total_records:
+                        result.truncated = True
+
                     # Zero records is a legitimate, successful outcome (nobody
                     # by this name is on the register) — NOT an error. It used
                     # to set result.error here, which made a clean "not on
@@ -129,10 +172,19 @@ class EiirScraper:
                     # "no_dob_provided".
                     if records:
                         if follow:
-                            self._enrich_with_details(page, records)
+                            near_hits = (MAX_NEAR_HIT_DETAILS
+                                         if not target_dob or result.pages_read == 1 else 0)
+                            self._enrich_with_details(page, records, target_dob, near_hits)
                         result.records = records
 
                     self._compute_verdict(result, target_dob)
+
+                    # A later page failed: the unread pages could hold the
+                    # client, so "not on the register" can't be said. A match
+                    # already found stands — the missing pages can't undo it.
+                    if page_failed and not result.matched_records:
+                        result.error = (f"The Insolvency Register failed to return results page "
+                                        f"{result.pages_read + 1} — re-run the search.")
                     return result
 
                 finally:
@@ -142,6 +194,21 @@ class EiirScraper:
             logger.error("EIIR scrape failed: %s", e, exc_info=True)
             result.error = str(e)
             return result
+
+    @staticmethod
+    def _submit_search(page, search_term: str) -> str:
+        """Open the search form, search `search_term`, return the page HTML."""
+        page.goto(SEARCH_URL, wait_until="commit", timeout=45000)
+        page.wait_for_selector("input#searchTerm", timeout=20000)
+
+        page.fill("input#searchTerm", search_term)
+        page.click("button#searchButton")
+
+        try:
+            page.wait_for_load_state("networkidle", timeout=20000)
+        except PlaywrightTimeoutError:
+            logger.warning("Network did not go idle after search submit — continuing")
+        return page.content()
 
     @staticmethod
     def _capture_screenshot(page) -> Optional[str]:
@@ -156,15 +223,96 @@ class EiirScraper:
             logger.warning("EIIR screenshot upload failed: %s", e)
             return None
 
-    def _enrich_with_details(self, page, records: list[EiirRecord]) -> None:
+    @staticmethod
+    def _read_further_pages(page, first_html: str, records: list[EiirRecord],
+                            deadline: Optional[float] = None):
         """
-        For each record with a detail_url, navigate to that page, parse it,
-        and populate the record's structured fields. Errors on individual
+        Follow the results' "Next" link from page 1 to the last page, adding
+        each page's records (deduplicated on detail_url) — while time remains
+        before `deadline` (a time.monotonic() value; None = no limit), and up
+        to the MAX_RESULT_PAGES backstop.
+
+        Returns (records, pages_read, truncated, failed). `truncated` is True
+        when a next page existed but was not read — out of time, past the
+        backstop, or it failed — so the caller knows the list is incomplete.
+        `failed` is True only for the last: a page that would not load, or
+        came back as anything but a page of results (the site's "The
+        specified URL cannot be found." page), twice. Read as a results page
+        it had no rows and no "Next" link, so the walk used to end there
+        quietly, untruncated (live: "John Smith" stopped at page 5 of 15).
+        """
+        def seconds_left() -> float:
+            return float("inf") if deadline is None else deadline - time.monotonic()
+
+        seen = {r.detail_url for r in records if r.detail_url}
+        pages_read = 1
+        next_url = parse_next_page_url(first_html)
+
+        while next_url and pages_read < MAX_RESULT_PAGES and seconds_left() > 0:
+            html, rows = None, []
+            for attempt in (1, 2):
+                if attempt == 2:
+                    if seconds_left() <= RETRY_PAUSE_SECONDS:
+                        break
+                    time.sleep(RETRY_PAUSE_SECONDS)
+                # A slow page must not run far past the deadline either.
+                timeout_ms = int(max(5, min(20, seconds_left())) * 1000)
+                try:
+                    page.goto(next_url, wait_until="domcontentloaded", timeout=timeout_ms)
+                    try:
+                        page.wait_for_selector("table", timeout=min(10000, timeout_ms))
+                    except PlaywrightTimeoutError:
+                        pass
+                    candidate = page.content()
+                except Exception as e:
+                    logger.warning("EIIR results page %s failed (attempt %d): %s", next_url, attempt, e)
+                    continue
+                # A page past page 1 always has rows; one without is not an answer.
+                candidate_rows = parse_results(candidate) if is_results_page(candidate) else []
+                if candidate_rows:
+                    html, rows = candidate, candidate_rows
+                    break
+                logger.warning("EIIR results page %s came back without results (attempt %d, %d bytes)",
+                               next_url, attempt, len(candidate))
+            if html is None:
+                return records, pages_read, True, True
+
+            pages_read += 1
+            for record in rows:
+                if record.detail_url and record.detail_url in seen:
+                    continue
+                seen.add(record.detail_url)
+                records.append(record)
+            next_url = parse_next_page_url(html)
+
+        if next_url:
+            logger.warning("EIIR results stopped after %d pages (%d records read, %s) — more exist",
+                           pages_read, len(records),
+                           "out of time" if seconds_left() <= 0 else "page backstop")
+        return records, pages_read, bool(next_url), False
+
+    def _enrich_with_details(self, page, records: list[EiirRecord],
+                             target_dob: Optional[str] = None,
+                             near_hit_budget: int = MAX_NEAR_HIT_DETAILS) -> None:
+        """
+        For each chosen record with a detail_url, navigate to that page, parse
+        it, and populate the record's structured fields. Errors on individual
         records are logged but do not abort the batch.
+
+        Chosen: every record whose results-table DOB matches `target_dob`
+        (the verdict needs its case page), plus up to `near_hit_budget`
+        others, in register order.
         """
+        def must_open(r: EiirRecord) -> bool:
+            return bool(target_dob) and r.date_of_birth == target_dob
+
         for record in records:
             if not record.detail_url:
                 continue
+            if not must_open(record):
+                if near_hit_budget <= 0:
+                    continue
+                near_hit_budget -= 1
             try:
                 page.goto(record.detail_url, wait_until="domcontentloaded", timeout=20000)
                 try:

@@ -45,6 +45,13 @@ class EiirResult:
       - "in_other_insolvency"   (matched on name+DOB, but type is not IVA)
       - "not_on_register"       (no name+DOB match)
       - "no_dob_provided"       (DOB-less search; records list returned without verdict)
+
+    The register lists 10 results a page; pages are read until the last one
+    or until `PAGE_TIME_BUDGET_SECONDS` (45s) from the start of the search.
+    `total_records` is the register's own count, `pages_read` how many pages
+    were read, and `truncated` is True when more results existed than were
+    read (out of time, or a later page failed to load) — a "not_on_register"
+    verdict is then only as good as the pages read.
     """
     search_term: str = ""
     forename: str = ""
@@ -55,6 +62,9 @@ class EiirResult:
     matched_records: list[EiirRecord] = field(default_factory=list)
     in_iva: bool = False
     verdict: str = ""
+    total_records: Optional[int] = None
+    pages_read: int = 0
+    truncated: bool = False
     screenshot_url: Optional[str] = None
     error: Optional[str] = None
 

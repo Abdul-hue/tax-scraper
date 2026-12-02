@@ -110,6 +110,10 @@ def parse_results(html: str) -> list[EiirRecord]:
             # can ever be a genuine record's detail page.
             if href_path in ("", "/eiir", "/eiir/search") or "/home/" in href.lower():
                 continue
+            # Nor can a results page: the pagination links ("1", "2", "Next")
+            # point at /eiir/search-results/<term>/<n>/ and sit inside <main>.
+            if "/search-results/" in href.lower():
+                continue
             text = a.get_text(" ", strip=True)
             if not text:
                 continue
@@ -117,6 +121,47 @@ def parse_results(html: str) -> list[EiirRecord]:
 
     logger.info("Parsed %d EIIR records", len(records))
     return records
+
+
+def parse_next_page_url(html: str) -> Optional[str]:
+    """
+    Absolute URL of the next results page, or None on the last (or only) page.
+
+    The register shows 10 results a page under a GOV.UK pagination nav whose
+    "Next" link is `<div class="govuk-pagination__next"><a href=
+    "/eiir/search-results/<term>/2/" rel="next">` (live, Dec 2026).
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    link = (soup.select_one(".govuk-pagination__next a[href]")
+            or soup.select_one("nav.govuk-pagination a[rel~=next][href]"))
+    return urljoin(BASE_URL, link["href"]) if link else None
+
+
+def is_results_page(html: str) -> bool:
+    """
+    True when `html` is the register's own results page — with results, or
+    its genuine "We didn't find any results for 'X'" answer.
+
+    ⚠️ NOT EVERY PAGE THE SITE SENDS IS AN ANSWER. Intermittently (live, Dec
+    2026, more often under repeated searches) the site's front end returns a
+    bare ~750-byte page reading "The specified URL cannot be found." in place
+    of the results. It holds no table and no message, so parse_results() gave
+    zero records and the verdict read "not_on_register" — a false clear.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    if soup.select_one("table.govuk-table"):
+        return True
+    text = soup.get_text(" ", strip=True)
+    return bool(re.search(r"returned\s+[\d,]+\s+records?|didn.?t find (any )?results"
+                          r"|did not find (any )?results", text, re.IGNORECASE))
+
+
+def parse_total_records(html: str) -> Optional[int]:
+    """The register's own count — "Your search returned 148 records." — or
+    None when the page doesn't say (zero results, layout change)."""
+    m = re.search(r"returned\s+([\d,]+)\s+records?", BeautifulSoup(html, "html.parser").get_text(" "),
+                  re.IGNORECASE)
+    return int(m.group(1).replace(",", "")) if m else None
 
 
 def _row_to_record(headers: list[str], cells, cell_text: list[str], detail_url: str) -> EiirRecord:

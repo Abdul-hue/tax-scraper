@@ -1,0 +1,345 @@
+"""
+The register lists 10 results a page; the scraper reads every page until 45s
+have passed — no browser, no network, no S3.
+
+It used to read page 1 only: a live "John Smith" search (Dec 2026) returned
+148 records and the scraper saw 10, so a client on page 2+ came back
+"not_on_register" — a false clear. These pin:
+
+  * a match on a later page is found and matched on DOB;
+  * every page is read while time remains; out of time, it stops and
+    `truncated` says more exist;
+  * the register's own count lands in `total_records`;
+  * the site's intermittent "The specified URL cannot be found." page is
+    retried, never read as "nobody found"; twice, the search errors (CAT asks
+    for a re-run) unless the client was already matched;
+  * a DOB match's case page is always opened; near hits' only on a one-page
+    (or DOB-less, capped) search, to stay inside CAT's 60s timeout;
+  * the pagination links are never parsed as records.
+
+Run from backend/:
+    python -m unittest scrapers.eiir.tests.test_pagination -v
+"""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from scrapers.eiir import scraper as scraper_mod                   # noqa: E402
+from scrapers.eiir.parser import (                                 # noqa: E402
+    parse_next_page_url, parse_results, parse_total_records,
+)
+
+BASE = "https://www.insolvencydirect.bis.gov.uk"
+TERM = "Sm9obiBTbWl0aA"
+CLIENT_DOB = "14/03/1985"
+STRANGER_DOB = "01/01/1970"
+
+
+#: What the site intermittently sends instead of results (captured live, Dec 2026).
+SITE_ERROR_PAGE = (
+    '<html><head></head><body><div style="border: 3px solid #4991C5; padding:5px; '
+    'text-align:center">  The specified URL cannot be found. </div><!--0123456789-->'
+    '</body></html>'
+)
+
+
+def _results_url(n: int) -> str:
+    return f"{BASE}/eiir/search-results/{TERM}/{n}/"
+
+
+def _results_page(n: int, pages: int, total: int, client_on: int | None = None) -> str:
+    """Page `n` of `pages`, 10 strangers a page — except the client's row on
+    page `client_on`. Pagination markup copied from the live register."""
+    rows = []
+    for i in range(10):
+        case = (n - 1) * 10 + i + 1
+        dob = CLIENT_DOB if (client_on == n and i == 4) else STRANGER_DOB
+        rows.append(f'<tr><td><a href="/eiir/case-details/{case}">John Smith</a></td>'
+                    f'<td>{dob}</td><td></td><td>AB1 2CD</td></tr>')
+    nxt = (f'<div class="govuk-pagination__next"><a class="govuk-link govuk-pagination__link" '
+           f'href="/eiir/search-results/{TERM}/{n + 1}/" rel="next">Next</a></div>'
+           if n < pages else "")
+    nav = (f'<nav class="govuk-pagination" role="navigation"><ul class="govuk-pagination__list">'
+           f'<li class="govuk-pagination__item"><a class="govuk-link govuk-pagination__link" '
+           f'href="/eiir/search-results/{TERM}/1/">1</a></li></ul>{nxt}</nav>')
+    return f"""<html><body><main>
+    <h1>Search results</h1>
+    <p class="govuk-body">Your search returned {total} records. These may include individuals
+    with an alias or a previous name which matches your search criteria.</p>
+    <table class="govuk-table">
+      <thead><tr><th>Name</th><th>Birth date</th><th>Trading details</th><th>Postcode</th></tr></thead>
+      <tbody>{''.join(rows)}</tbody>
+    </table>{nav}</main></body></html>"""
+
+
+def _detail(dob: str) -> str:
+    return f"""<html><body><main><dl class="govuk-summary-list">
+      <dt>Date of birth</dt><dd>{dob}</dd>
+      <dt>Type</dt><dd>Individual Voluntary Arrangement</dd>
+      <dt>Status</dt><dd>Current</dd>
+    </dl></main></body></html>"""
+
+
+class FakeRegister:
+    """A Playwright Page over a paged register: page 1 after the search
+    click, later pages and case pages by URL."""
+
+    def __init__(self, pages: int, total: int, client_on: int | None = None,
+                 broken_page: int | None = None, error_page: dict | None = None):
+        self.pages, self.total, self.client_on = pages, total, client_on
+        self.broken_page = broken_page
+        # {results page number: how many loads answer with the site's error page}
+        self.error_page = dict(error_page or {})
+        self.url = ""
+        self.visited: list[str] = []
+        self.screenshots: list[str] = []
+
+    def goto(self, url, **_):
+        if self.broken_page and url == _results_url(self.broken_page):
+            raise TimeoutError("page did not load")
+        self.url = url if url != scraper_mod.SEARCH_URL else "search"
+        self.visited.append(self.url)
+
+    def click(self, *_):
+        self.url = _results_url(1)
+
+    def fill(self, *_):
+        pass
+
+    def wait_for_selector(self, *_, **__):
+        pass
+
+    def wait_for_load_state(self, *_, **__):
+        pass
+
+    def content(self) -> str:
+        if "/search-results/" in self.url:
+            n = int(self.url.rstrip("/").rsplit("/", 1)[1])
+            if self.error_page.get(n, 0) > 0:
+                self.error_page[n] -= 1
+                return SITE_ERROR_PAGE
+            return _results_page(n, self.pages, self.total, self.client_on)
+        case = int(self.url.rstrip("/").rsplit("/", 1)[1])
+        client_case = (self.client_on - 1) * 10 + 5 if self.client_on else None
+        return _detail(CLIENT_DOB if case == client_case else STRANGER_DOB)
+
+    def screenshot(self, **_) -> bytes:
+        self.screenshots.append(self.url)
+        return b"png"
+
+    def case_pages_opened(self) -> list[str]:
+        return [u for u in self.visited if "/case-details/" in u]
+
+
+def _fake_playwright(page):
+    browser = mock.MagicMock()
+    browser.new_context.return_value.new_page.return_value = page
+    p = mock.MagicMock()
+    p.chromium.launch.return_value = browser
+    cm = mock.MagicMock()
+    cm.__enter__.return_value = p
+    return mock.MagicMock(return_value=cm)
+
+
+class ReadsEveryPage(unittest.TestCase):
+
+    def _run(self, page: FakeRegister, dob: str = CLIENT_DOB, seconds_per_page: float = 0.0):
+        """`seconds_per_page`: a fake clock moves on that much per page load."""
+        clock = {"now": 1000.0}
+        real_goto = page.goto
+
+        def timed_goto(url, **kw):
+            clock["now"] += seconds_per_page
+            return real_goto(url, **kw)
+
+        page.goto = timed_goto
+        with mock.patch.object(scraper_mod, "sync_playwright", _fake_playwright(page)), \
+             mock.patch.object(scraper_mod, "upload_screenshot_to_s3_sync", return_value="s3://shot"), \
+             mock.patch.object(scraper_mod.time, "monotonic", lambda: clock["now"]), \
+             mock.patch.object(scraper_mod.time, "sleep"), \
+             mock.patch.object(scraper_mod.os, "makedirs"), \
+             mock.patch("builtins.open", mock.mock_open()):
+            return scraper_mod.EiirScraper().lookup("John", "Smith", dob=dob)
+
+    def test_client_on_a_later_page_is_found(self):
+        page = FakeRegister(pages=4, total=40, client_on=3)
+        result = self._run(page)
+
+        self.assertIsNone(result.error)
+        self.assertEqual(len(result.records), 40)
+        self.assertEqual(result.pages_read, 4)
+        self.assertEqual(result.total_records, 40)
+        self.assertFalse(result.truncated)
+        self.assertEqual(result.verdict, "currently_in_iva")
+        self.assertEqual([r.detail_url for r in result.matched_records],
+                         [f"{BASE}/eiir/case-details/25"])
+
+    def test_reads_every_page_while_time_remains(self):
+        # "John Smith", live: 148 results, 15 pages, ~2s a page.
+        page = FakeRegister(pages=15, total=148, client_on=14)
+        result = self._run(page, seconds_per_page=2)
+
+        self.assertEqual(result.pages_read, 15)
+        self.assertEqual(len(result.records), 150)
+        self.assertEqual(result.total_records, 148)
+        self.assertFalse(result.truncated)
+        self.assertEqual(result.verdict, "currently_in_iva")
+
+    def test_stops_when_time_runs_out_and_says_so(self):
+        # 3s a page: the search page plus pages 2..15 reach 45s at page 15.
+        page = FakeRegister(pages=40, total=400)
+        result = self._run(page, seconds_per_page=3)
+
+        self.assertEqual(result.pages_read, 15)
+        self.assertEqual(len(result.records), 150)
+        self.assertEqual(result.total_records, 400)
+        self.assertTrue(result.truncated)
+        self.assertEqual(result.verdict, "not_on_register")
+
+    def test_page_backstop(self):
+        page = FakeRegister(pages=scraper_mod.MAX_RESULT_PAGES + 5, total=9999)
+        result = self._run(page)
+
+        self.assertEqual(result.pages_read, scraper_mod.MAX_RESULT_PAGES)
+        self.assertTrue(result.truncated)
+
+    def test_one_page_is_not_truncated(self):
+        page = FakeRegister(pages=1, total=10)
+        result = self._run(page)
+
+        self.assertEqual(result.pages_read, 1)
+        self.assertFalse(result.truncated)
+
+    def test_failed_later_page_keeps_a_match_already_found(self):
+        page = FakeRegister(pages=5, total=50, client_on=2, broken_page=3)
+        result = self._run(page)
+
+        self.assertIsNone(result.error)
+        self.assertEqual(result.pages_read, 2)
+        self.assertEqual(len(result.records), 20)
+        self.assertTrue(result.truncated)
+        self.assertEqual(result.verdict, "currently_in_iva")
+
+    def test_failed_later_page_without_a_match_is_an_error_not_a_clear(self):
+        page = FakeRegister(pages=5, total=50, broken_page=3)
+        result = self._run(page)
+
+        self.assertIn("page 3", result.error)
+        self.assertTrue(result.truncated)
+
+    def test_site_error_page_mid_walk_is_retried(self):
+        # Live: "John Smith" stopped at page 5 of 15, untruncated, "not on register".
+        page = FakeRegister(pages=8, total=80, client_on=7, error_page={5: 1})
+        result = self._run(page)
+
+        self.assertIsNone(result.error)
+        self.assertEqual(result.pages_read, 8)
+        self.assertFalse(result.truncated)
+        self.assertEqual(result.verdict, "currently_in_iva")
+
+    def test_site_error_page_twice_mid_walk_is_an_error(self):
+        page = FakeRegister(pages=8, total=80, error_page={5: 2})
+        result = self._run(page)
+
+        self.assertIn("page 5", result.error)
+        self.assertEqual(result.pages_read, 4)
+
+    def test_site_error_page_for_the_search_is_retried(self):
+        # Live: "David Jones" came back with 0 records -> "not_on_register".
+        page = FakeRegister(pages=1, total=10, client_on=1, error_page={1: 1})
+        result = self._run(page)
+
+        self.assertIsNone(result.error)
+        self.assertEqual(result.verdict, "currently_in_iva")
+
+    def test_site_error_page_for_the_search_twice_is_an_error_not_a_clear(self):
+        page = FakeRegister(pages=1, total=10, client_on=1, error_page={1: 2})
+        result = self._run(page)
+
+        self.assertIn("error page", result.error)
+        self.assertEqual(result.records, [])
+        self.assertNotEqual(result.verdict, "not_on_register")
+
+    def test_fewer_rows_than_the_register_s_count_is_truncated(self):
+        page = FakeRegister(pages=2, total=25)     # 20 rows served, register says 25
+        result = self._run(page)
+        self.assertTrue(result.truncated)
+
+    def test_screenshot_is_still_page_one(self):
+        page = FakeRegister(pages=3, total=30)
+        self._run(page)
+        self.assertEqual(page.screenshots, [_results_url(1)])
+
+    def test_multi_page_with_dob_opens_only_the_match(self):
+        # Near-hit case pages pushed a live 10-page search past CAT's 60s.
+        page = FakeRegister(pages=10, total=100, client_on=9)
+        result = self._run(page)
+
+        self.assertEqual(page.case_pages_opened(), [f"{BASE}/eiir/case-details/85"])
+        self.assertEqual(result.verdict, "currently_in_iva")
+
+    def test_one_page_with_dob_still_opens_near_hits(self):
+        page = FakeRegister(pages=1, total=10, client_on=1)
+        result = self._run(page)
+
+        self.assertEqual(len(page.case_pages_opened()), 10)
+        self.assertEqual(result.verdict, "currently_in_iva")
+
+    def test_a_blank_list_dob_is_not_opened_as_a_possible_match(self):
+        # Live (Dec 2026): "No Date of Birth Found" in the list is the same on
+        # the case page, so opening it can never produce a match.
+        from scrapers.eiir.models import EiirRecord
+        page = mock.MagicMock()
+        records = [EiirRecord(name="No DOB", detail_url=f"{BASE}/eiir/case-details/1"),
+                   EiirRecord(name="Client", date_of_birth="1985-03-14",
+                              detail_url=f"{BASE}/eiir/case-details/2")]
+        page.content.return_value = _detail(CLIENT_DOB)
+        scraper_mod.EiirScraper()._enrich_with_details(page, records, "1985-03-14", near_hit_budget=0)
+        self.assertEqual([c.args[0] for c in page.goto.call_args_list], [f"{BASE}/eiir/case-details/2"])
+
+    def test_no_dob_opens_at_most_the_near_hit_cap(self):
+        page = FakeRegister(pages=10, total=100)
+        result = self._run(page, dob="")
+
+        self.assertEqual(len(page.case_pages_opened()), scraper_mod.MAX_NEAR_HIT_DETAILS)
+        self.assertEqual(len(result.records), 100)
+        self.assertEqual(result.verdict, "no_dob_provided")
+
+
+class PaginationParsing(unittest.TestCase):
+
+    def test_next_url_and_total(self):
+        html = _results_page(1, pages=15, total=148)
+        self.assertEqual(parse_next_page_url(html), _results_url(2))
+        self.assertEqual(parse_total_records(html), 148)
+
+    def test_last_page_has_no_next(self):
+        self.assertIsNone(parse_next_page_url(_results_page(15, pages=15, total=148)))
+
+    def test_count_with_thousands_separator(self):
+        self.assertEqual(parse_total_records("<p>Your search returned 1,204 records.</p>"), 1204)
+
+    def test_site_error_page_is_not_a_results_page(self):
+        from scrapers.eiir.parser import is_results_page
+        self.assertFalse(is_results_page(SITE_ERROR_PAGE))
+        self.assertTrue(is_results_page(_results_page(1, pages=1, total=3)))
+        self.assertTrue(is_results_page(
+            "<main><p class='govuk-body'>We didn't find any results for 'Zqxwv Plmokn'. "
+            "Try searching again.</p></main>"))
+
+    def test_pagination_links_are_never_records(self):
+        # No table rows -> the anchor fallback runs; it must skip the page links.
+        html = ('<html><body><main><nav class="govuk-pagination">'
+                f'<a href="/eiir/search-results/{TERM}/1/">1</a>'
+                f'<a href="/eiir/search-results/{TERM}/2/" rel="next">Next</a>'
+                '</nav></main></body></html>')
+        self.assertEqual(parse_results(html), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
