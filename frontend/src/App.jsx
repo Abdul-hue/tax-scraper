@@ -19,6 +19,9 @@ function App() {
     const [postcode, setPostcode] = useState('LS278RR')
     const [plate, setPlate] = useState('LL18TBO')
     const [mousepricePostcode, setMousepricePostcode] = useState('LN6 9XY')
+    const [propertydataAddress, setPropertydataAddress] = useState('15 Coatham Vale, Stockton-On-Tees, TS16 0RA')
+    // Set when an address is picked from PropertyData's list; cleared when the address is typed
+    const [propertydataUprn, setPropertydataUprn] = useState('')
 
     const [eiirData, setEiirData] = useState({ forename: '', surname: '', dd: '', mm: '', yyyy: '' })
     const updateEiirData = (key, value) => setEiirData(prev => ({ ...prev, [key]: value }))
@@ -288,6 +291,11 @@ function App() {
                 endpoint = `/api/scrapers/landregistry?${params.toString()}`
             } else if (activeTab === 'mouseprice') {
                 endpoint = `/api/scrapers/mouseprice?postcode=${mousepricePostcode}`
+            } else if (activeTab === 'propertydata') {
+                const params = new URLSearchParams({ address: propertydataAddress })
+                if (propertydataUprn) params.set('uprn', propertydataUprn)
+                endpoint = `/api/scrapers/propertydata/valuation?${params.toString()}`
+                timeout = 90000; // one API call, retried if rate limited
             } else if (activeTab === 'eiir') {
                 const dob = (eiirData.dd && eiirData.mm && eiirData.yyyy)
                     ? `${eiirData.dd.padStart(2, '0')}/${eiirData.mm.padStart(2, '0')}/${eiirData.yyyy}`
@@ -513,6 +521,7 @@ function App() {
                     { id: 'council', label: 'Council Tax', icon: <MapPin size={18} /> },
                     { id: 'parkers', label: 'Parkers', icon: <Car size={18} /> },
                     { id: 'mouseprice', label: 'Mouseprice', icon: <Home size={18} /> },
+                    { id: 'propertydata', label: 'PropertyData', icon: <Home size={18} /> },
                     { id: 'nationwide', label: 'Nationwide HPI', icon: <Home size={18} /> },
                     { id: 'lps', label: 'LPS Valuation', icon: <Building2 size={18} /> },
                     { id: 'landregistry', label: 'Land Registry', icon: <Building2 size={18} /> },
@@ -700,6 +709,18 @@ function App() {
                         <div className="form-group">
                             <label>Postcode</label>
                             <input type="text" className="input-field" value={mousepricePostcode} onChange={e => setMousepricePostcode(e.target.value.toUpperCase())} placeholder="e.g. SW1A 1AA" style={{ textTransform: 'uppercase' }} />
+                        </div>
+                    )}
+
+                    {activeTab === 'propertydata' && (
+                        <div className="form-group">
+                            <label>Full address including postcode</label>
+                            <input type="text" className="input-field" value={propertydataAddress}
+                                onChange={e => { setPropertydataAddress(e.target.value); setPropertydataUprn('') }}
+                                placeholder="e.g. 15 Coatham Vale, Stockton-On-Tees, TS16 0RA" />
+                            <p style={{ fontSize: '0.7rem', color: '#8b949e', marginTop: 6 }}>
+                                Include the house number or name. If the address matches several properties, they are listed so you can pick one.
+                            </p>
                         </div>
                     )}
 
@@ -1551,6 +1572,85 @@ function App() {
                                         <ScreenshotPreview url={result.screenshot_url} />
                                     </>
                                 )}
+                            </div>
+                        )}
+
+                        {activeTab === 'propertydata' && (
+                            <div>
+                                {!result.success && (
+                                    <div style={{ padding: '20px 16px', background: 'rgba(246,185,59,0.06)', border: '1px solid rgba(246,185,59,0.25)', borderRadius: 10, marginBottom: 16 }}>
+                                        <h3 style={{ color: '#f6b93b', fontWeight: '700', fontSize: '1.05rem', marginBottom: 8 }}>
+                                            No PropertyData estimate{result.matched_address ? ` for ${result.matched_address}` : ''}
+                                        </h3>
+                                        <p style={{ color: '#c9d1d9', fontSize: '0.875rem', lineHeight: '1.6' }}>{result.error}</p>
+                                        {result.candidates?.length > 0 && (
+                                            <div style={{ marginTop: 12 }}>
+                                                <p style={{ color: '#8b949e', fontSize: '0.8rem', marginBottom: 6 }}>Click an address to use it, then run again:</p>
+                                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                                                    {result.candidates.map(c => (
+                                                        <button key={c.uprn} type="button" className="tab" style={{ fontSize: '0.75rem', padding: '4px 10px' }}
+                                                            onClick={() => { setPropertydataAddress(c.address); setPropertydataUprn(c.uprn) }}>{c.address}</button>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+
+                                {result.nearby_sales && (
+                                    <div style={{ marginBottom: 16 }}>
+                                        <h4 style={{ margin: '4px 0 4px' }}>Nearby sales: {result.nearby_sales.label.toLowerCase()} near {result.nearby_sales.postcode}</h4>
+                                        <p style={{ color: '#8b949e', fontSize: '0.8rem', marginBottom: 10 }}>
+                                            Local evidence, not a valuation of this property: the {result.nearby_sales.sales_analysed} nearest recorded sales, {result.nearby_sales.date_earliest} to {result.nearby_sales.date_latest}.
+                                        </p>
+                                        <table>
+                                            <thead><tr><th>Average Sold Price</th><th>Typical Range (middle 80%)</th></tr></thead>
+                                            <tbody>
+                                                <tr>
+                                                    <td style={{ color: '#56d364', fontWeight: 'bold' }}>{result.nearby_sales.average}</td>
+                                                    <td>{result.nearby_sales.range}</td>
+                                                </tr>
+                                            </tbody>
+                                        </table>
+                                        <table style={{ marginTop: 12 }}>
+                                            <thead><tr><th>Date Sold</th><th>Address</th><th>Price</th></tr></thead>
+                                            <tbody>
+                                                {result.nearby_sales.sales.map((s, i) => (
+                                                    <tr key={i}><td>{s.date}</td><td>{s.address}</td><td>{s.price}</td></tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                )}
+
+                                {result.success && (
+                                    <table>
+                                        <thead><tr><th>Address</th><th>Estimate</th><th>Confidence</th><th>Since Last Sold</th></tr></thead>
+                                        <tbody>
+                                            <tr>
+                                                <td>{result.matched_address}</td>
+                                                <td style={{ color: '#56d364', fontWeight: 'bold' }}>{result.estimate}</td>
+                                                <td style={{ textTransform: 'capitalize' }}>{result.confidence}</td>
+                                                <td>{result.change_since_last_sold} {result.change_since_last_sold_pct && `(${result.change_since_last_sold_pct})`}{result.last_sold && <div style={{ fontSize: '0.75rem', color: '#8b949e' }}>sold {result.last_sold}</div>}</td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                )}
+
+                                {result.sale_history?.length > 0 && (
+                                    <>
+                                        <h4 style={{ margin: '20px 0 8px' }}>Sale history (HM Land Registry)</h4>
+                                        <table>
+                                            <thead><tr><th>Date Sold</th><th>Price</th></tr></thead>
+                                            <tbody>
+                                                {result.sale_history.map((s, i) => (
+                                                    <tr key={i}><td>{s.date}</td><td>{s.price}</td></tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </>
+                                )}
+                                <ScreenshotPreview url={result.screenshot_url} />
                             </div>
                         )}
 

@@ -144,6 +144,20 @@ async def get_house_price_index(
     return scraper_response(result)
 
 
+@api_router.get("/scrapers/propertydata/valuation", tags=["scrapers"])
+async def get_propertydata_valuation(address: str = "", postcode: str = "", uprn: str = ""):
+    """
+    PropertyData estimate and sale history for one property (API, no browser).
+    `address` is the full address, e.g. "15 Coatham Vale, Stockton-On-Tees, TS16 0RA";
+    `postcode` is only needed when the address does not contain it. Or pass `uprn`.
+    If the address matches several properties, `candidates` lists them with their UPRNs.
+    Costs 20 PropertyData credits (1 if ambiguous, 0 if cached).
+    """
+    from app.scrapers.service import run_propertydata_valuation
+    result = await run_propertydata_valuation(address=address, postcode=postcode, uprn=uprn)
+    return scraper_response(result)
+
+
 @api_router.get("/scrapers/lps", tags=["scrapers"])
 async def get_lps_valuation(
     search_type: str = "postcode",

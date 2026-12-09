@@ -305,6 +305,66 @@ GET /api/scrapers/idu/result/<session_id>
   ```
 - **Frontend uses:** `description`, `from_label`, `from_value`, `to_label`, `to_value`, `percentage_change`, `screenshot_url`
 
+### 4c. PropertyData property valuation (API, no browser)
+- **Endpoint:** `/scrapers/propertydata/valuation`
+- **Method:** `GET`
+- **Query parameters:** `address` (full address, e.g. `15 Coatham Vale, Stockton-On-Tees, TS16 0RA`),
+  `postcode` (only if the address does not contain it), or `uprn` instead of an address.
+- **How it works:** one call to PropertyData's `/property` endpoint with `PROPERTYDATA_API_KEY`
+  from `.env`. No browser, so no Cloudflare or CAPTCHA. The estimate is PropertyData's own (last
+  sale price indexed to today, blended with floor area x local £/sqft). PropertyData gives a
+  `confidence` rating, not a range.
+- **Credits:** 20 per lookup; 1 when the address matches several properties; 0 when served from
+  the disk cache (`backend/output/propertydata/cache`, kept `PROPERTYDATA_CACHE_DAYS`, default 7, max 60).
+- **Ambiguous address** (e.g. no house number): `error_code` is `"4601"` and `candidates` lists
+  `{uprn, address}`; search again with the chosen `uprn`.
+- **No estimate** (`error_code` `"no_estimate"`): PropertyData found the property but has neither a
+  recorded sale nor an EPC floor area to value it from; `error` says which is missing. The result
+  then also carries `nearby_sales` (1 more credit, 0 if cached): recent sold prices of nearby
+  properties of the same type, which is local evidence, not a valuation of the property:
+  ```json
+  "nearby_sales": {
+    "property_type": "terraced_house", "label": "Terraced houses", "postcode": "B12 9SU",
+    "sales_analysed": 20, "date_earliest": "10 Jun 2025", "date_latest": "21 Sep 2026",
+    "average": "£247,050", "average_value": 247050,
+    "range": "£155,000 - £310,000", "range_low": 155000, "range_high": 310000,
+    "sales": [{"date": "21 Sep 2026", "address": "10, Laxford Close, B12 9TA", "price": "£310,000",
+               "price_value": 310000, "bedrooms": null, "tenure": "Freehold"}]
+  }
+  ```
+  `nearby_sales` is `null` whenever there is an estimate.
+- **Evidence image (`screenshot_url`):** there is no web page to capture, so on success the result is
+  drawn as a labelled page ("generated from the PropertyData API response", with the time the data
+  was retrieved) and screenshotted. Uploaded to S3; if that fails, saved to
+  `backend/static/screenshots/` and returned as `/static/screenshots/<file>.png`.
+- **`scraped_at`** is when PropertyData answered, also for cached results.
+- **Success response:**
+  ```json
+  {
+    "scraped_at": "2026-12-09T12:00:00+00:00",
+    "query_address": "15 Coatham Vale, Stockton-On-Tees, TS16 0RA",
+    "postcode": "TS16 0RA",
+    "uprn": "100110169183",
+    "matched_address": "15, COATHAM VALE, EAGLESCLIFFE, TS16 0RA",
+    "estimate": "£250,000",
+    "estimate_value": 250000,
+    "confidence": "high",
+    "last_sold": "22 Sep 2021",
+    "last_sold_price": 220000,
+    "change_since_last_sold": "+£30,000",
+    "change_since_last_sold_pct": "+13.6%",
+    "sale_history": [{"date": "22 Sep 2021", "price": "£220,000", "price_value": 220000}],
+    "candidates": [],
+    "nearby_sales": null,
+    "screenshot_url": "https://scraper-api-assets-2026.s3.us-east-1.amazonaws.com/screenshots/propertydata_TS160RA_20261209_120000.png",
+    "error": null,
+    "error_code": null,
+    "success": true
+  }
+  ```
+- **Errors** set `error` (plain English) and `error_code` (PropertyData's code, e.g. `X04` out of
+  credits, `X03` bad key, `not_configured` when the key is missing).
+
 ### 5. LPS scraper
 - **Endpoint:** `/scrapers/lps`
 - **Method:** `GET`

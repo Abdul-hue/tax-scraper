@@ -260,6 +260,23 @@ async def run_nationwide_scraper(
     return result.to_dict() if hasattr(result, 'to_dict') else result
 
 
+async def run_propertydata_valuation(address: str = "", postcode: str = "", uprn: str = "") -> dict:
+    """PropertyData estimate and sale history for one address (API, no browser)."""
+    from scrapers.propertydata import value_property
+    from scrapers.propertydata.evidence import render_evidence
+
+    def _run_sync():
+        result = value_property(address=address, postcode=postcode, uprn=uprn)
+        if result.success or result.nearby_sales:
+            # Playwright's sync API must stay off the event loop, hence this worker thread
+            result.screenshot_url = render_evidence(result)
+        return result
+
+    loop = asyncio.get_running_loop()
+    result = await loop.run_in_executor(None, _run_sync)
+    return result.to_dict()
+
+
 async def run_lps_scraper(
     search_type: str = "postcode",
     postcode: str = "",
