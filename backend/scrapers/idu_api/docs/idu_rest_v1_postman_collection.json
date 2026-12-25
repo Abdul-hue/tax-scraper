@@ -1,0 +1,3025 @@
+{
+	"info": {
+		"_postman_id": "13d84bc8-b212-49e7-8ca8-8292081bcb82",
+		"name": "IDU_Examples",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+		"_exporter_id": "38402272"
+	},
+	"item": [
+		{
+			"name": "Auth",
+			"item": [
+				{
+					"name": "Issue bearer token",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"if (pm.response.code === 200) {\r",
+									"    const token = pm.response.json().access_token\r",
+									"    pm.collectionVariables.set(\"accessToken\", token)\r",
+									"}"
+								],
+								"type": "text/javascript",
+								"packages": {}
+							}
+						}
+					],
+					"request": {
+						"auth": {
+							"type": "noauth"
+						},
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\r\n    \"client_id\": \"{{clientId}}\",\r\n    \"client_secret\": \"{{clientSecret}}\"\r\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{authUrl}}/oauth/token",
+							"host": [
+								"{{authUrl}}"
+							],
+							"path": [
+								"oauth",
+								"token"
+							]
+						}
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "Address lookup",
+			"item": [
+				{
+					"name": "Full address search",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									""
+								],
+								"type": "text/javascript",
+								"packages": {}
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\r\n    \"full_address\": \"lexisnexis, dunleavy drive, global reach, CF11 0SN\"\r\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{baseUrl}}/v1/address-lookup",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"v1",
+								"address-lookup"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Address lines search",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									""
+								],
+								"type": "text/javascript",
+								"packages": {}
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\r\n    \"house\": \"lexisnexis\",\r\n    \"street\": \"dunleavy drive\",\r\n    \"town\": \"cardiff\",\r\n    \"postcode\": \"CF11 0SN\"\r\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{baseUrl}}/v1/address-lookup",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"v1",
+								"address-lookup"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Postcode only search",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									""
+								],
+								"type": "text/javascript",
+								"packages": {}
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\r\n    \"postcode\": \"CF11 0SN\"\r\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{baseUrl}}/v1/address-lookup",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"v1",
+								"address-lookup"
+							]
+						}
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "Scorecards",
+			"item": [
+				{
+					"name": "Create scorecard",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"if (pm.response.code === 201) {\r",
+									"    const scorecard = pm.response.json().data\r",
+									"    pm.collectionVariables.set(\"scorecardId\", scorecard.id)\r",
+									"}"
+								],
+								"type": "text/javascript",
+								"packages": {}
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\r\n    \"name\": \"[TEST 1]\",\r\n    \"pass_threshold\": 10,\r\n    \"fail_threshold\": 0,\r\n    \"groups\": [\r\n        {\r\n            \"group_name\": \"[Test group 1]\",\r\n            \"min_score\": null,\r\n            \"rules\": [\r\n                {\r\n                    \"attribute\": \"address_companies_house\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"address_current_er\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"address_gone_away_high\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"address_gone_away_very_high\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"address_historic_er\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"address_insolvency_service\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"address_registry_trust\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"age_min\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"age_max\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"bank_account_verified\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"ccj\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"company_officer_current\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"company_officer_historic\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"credit_lenders\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"death_ddri\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"death_gro\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"death_halo\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"dob_count\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"email_risk_very_low\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"email_risk_low\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"email_risk_moderate\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"email_risk_high\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"email_risk_very_high\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"email_risk_review\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"insolvency\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"ni_number_validation\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"pep\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"sanction\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"driving_licence_validation\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"passport_number_validation_mrz\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                },\r\n                {\r\n                    \"attribute\": \"passport_number_validation_expiry_date\",\r\n                    \"match_score\": 0,\r\n                    \"no_match_score\": 0\r\n                }\r\n            ]\r\n        }\r\n    ]\r\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{baseUrl}}/v1/scorecards",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"v1",
+								"scorecards"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Update scorecard",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									""
+								],
+								"type": "text/javascript",
+								"packages": {}
+							}
+						}
+					],
+					"request": {
+						"method": "PATCH",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\r\n    \"name\": \"[TEST]\"\r\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{baseUrl}}/v1/scorecards/{{scorecardId}}",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"v1",
+								"scorecards",
+								"{{scorecardId}}"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Retrieve scorecard",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									""
+								],
+								"type": "text/javascript",
+								"packages": {}
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/v1/scorecards/{{scorecardId}}",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"v1",
+								"scorecards",
+								"{{scorecardId}}"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Retrieve collection",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									""
+								],
+								"type": "text/javascript",
+								"packages": {}
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/v1/scorecards",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"v1",
+								"scorecards"
+							]
+						}
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "Report types",
+			"item": [
+				{
+					"name": "Create report type",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"if (pm.response.code === 201) {\r",
+									"    const reportType = pm.response.json().data\r",
+									"    pm.collectionVariables.set(\"resourceId\", reportType.id)\r",
+									"}"
+								],
+								"type": "text/javascript",
+								"packages": {}
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\r\n    \"name\": \"[TEST]\",\r\n    \"age_min\": 18,\r\n    \"age_max\": 114,\r\n    \"primary_actions\": [\r\n        \"address-insights\",\r\n        \"address-verification\",\r\n        \"age-verification\",\r\n        \"bank-account-verification\",\r\n        \"ccj-screening\",\r\n        \"company-officer-screening\",\r\n        \"credit-active\",\r\n        \"death-screening\",\r\n        \"dob-verification\",\r\n        \"driving-licence-validation\",\r\n        \"email-risk\",\r\n        \"insolvency-screening\",\r\n        \"lexid-match\",\r\n        \"passport-validation\",\r\n        \"pep-screening\",\r\n        \"sanction-screening\"\r\n    ],\r\n    \"scorecard_id\": \"{{scorecardId}}\"\r\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{baseUrl}}/v1/report-types",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"v1",
+								"report-types"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Update report type",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									""
+								],
+								"type": "text/javascript",
+								"packages": {}
+							}
+						}
+					],
+					"request": {
+						"method": "PATCH",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\r\n    \"name\": \"[TEST UPDATED]\",\r\n    \"age_min\": 18,\r\n    \"age_max\": 60,\r\n    \"primary_actions\": [\r\n        \"address-insights\",\r\n        \"address-verification\",\r\n        \"age-verification\",\r\n        \"bank-account-verification\",\r\n        \"ccj-screening\",\r\n        \"company-officer-screening\",\r\n        \"credit-active\",\r\n        \"death-screening\",\r\n        \"dob-verification\",\r\n        \"email-risk\",\r\n        \"insolvency-screening\",\r\n        \"lexid-match\",\r\n        \"pep-screening\",\r\n        \"passport-validation\",\r\n        \"sanction-screening\"\r\n    ],\r\n    \"scorecard_id\": \"{{scorecardId}}\"\r\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{baseUrl}}/v1/report-types/{{resourceId}}",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"v1",
+								"report-types",
+								"{{resourceId}}"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Retrieve report type",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									""
+								],
+								"type": "text/javascript",
+								"packages": {}
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/v1/report-types/{{resourceId}}",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"v1",
+								"report-types",
+								"{{resourceId}}"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Retrieve collection",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									""
+								],
+								"type": "text/javascript",
+								"packages": {}
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/v1/report-types",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"v1",
+								"report-types"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Delete report type",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									""
+								],
+								"type": "text/javascript",
+								"packages": {}
+							}
+						}
+					],
+					"request": {
+						"method": "DELETE",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/v1/report-types/{{resourceId}}",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"v1",
+								"report-types",
+								"{{resourceId}}"
+							]
+						}
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "Reports",
+			"item": [
+				{
+					"name": "Address Insights",
+					"item": [
+						{
+							"name": "Address insights matched example",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"JACK\",\r\n    \"surname\": \"DAVIES\",\r\n    \"dob\": \"1978-08-07\",\r\n    \"address\": {\r\n        \"address1\": \"230\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"config\": {\r\n        \"full_er\": true\r\n    },\r\n    \"actions\": [\"address-insights\"],\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"TEST\",\r\n    \"scorecard_id\": \"{{scorecardId}}\",\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						}
+					]
+				},
+				{
+					"name": "Address Verification",
+					"item": [
+						{
+							"name": "Person listed on a single Electoral Roll year",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								},
+								{
+									"listen": "prerequest",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"ROY\",\r\n    \"surname\": \"STONE\",\r\n    \"dob\": \"1976-04-11\",\r\n    \"address\": {\r\n        \"address1\": \"200 Julius Road\",\r\n        \"address2\": \"Bristol\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"config\": {\r\n        \"full_er\": true\r\n    },\r\n    \"actions\": [\"address-verification\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Person listed on multiple Electoral Roll years",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"BELLA\",\r\n    \"surname\": \"HENDERSON\",\r\n    \"dob\": \"1985-07-17\",\r\n    \"address\": {\r\n        \"address1\": \"204 Julius Road\",\r\n        \"address2\": \"Bristol\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"config\": {\r\n        \"full_er\": true\r\n    },\r\n    \"actions\": [\"address-verification\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Person listed on multiple non Electoral Roll sources",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"JACK\",\r\n    \"surname\": \"MATTHEW\",\r\n    \"dob\": \"1978-08-07\",\r\n    \"address\": {\r\n        \"address1\": \"230 Julius Road\",\r\n        \"address2\": \"Bristol\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"config\": {\r\n        \"full_er\": true\r\n    },\r\n    \"actions\": [\"address-verification\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Person is gone away",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"ANDREW\",\r\n    \"middlename\": \"CRAIG\",\r\n    \"surname\": \"COLLINS\",\r\n    \"dob\": \"1926-09-21\",\r\n    \"address\": {\r\n        \"address1\": \"205 Julius Road\",\r\n        \"address2\": \"Bristol\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"config\": {\r\n        \"full_er\": true\r\n    },\r\n    \"actions\": [\"address-verification\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Person listed in the telephone directory",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"HEATHER\",\r\n    \"middlename\": \"JANE\",\r\n    \"surname\": \"RUSSELL\",\r\n    \"dob\": \"1986-12-01\",\r\n    \"address\": {\r\n        \"address1\": \"201 Julius Road\",\r\n        \"address2\": \"Bristol\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"config\": {\r\n        \"full_er\": true\r\n    },\r\n    \"actions\": [\"address-verification\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Address verification with NFI Address",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"JACK\",\r\n    \"surname\": \"DAVIES\",\r\n    \"address\": {\r\n        \"address1\": \"230\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"config\": {\r\n        \"full_er\": true,\r\n        \"nfi_address\": true\r\n    },\r\n    \"actions\": [\"address-verification\"],\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"TEST\",\r\n    \"scorecard_id\": \"{{scorecardId}}\",\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						}
+					]
+				},
+				{
+					"name": "Age Verification",
+					"item": [
+						{
+							"name": "Age verification matched example",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"DUNCAN\",\r\n    \"surname\": \"BOWEN\",\r\n    \"address\": {\r\n        \"address1\": \"210\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"config\": { \r\n        \"age_min\": 18,\r\n        \"age_max\": 60\r\n    },\r\n    \"actions\": [\"age-verification\"],\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"TEST\",\r\n    \"scorecard_id\": \"{{scorecardId}}\",\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						}
+					]
+				},
+				{
+					"name": "AML",
+					"item": [
+						{
+							"name": "Anti money laundering",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								},
+								{
+									"listen": "prerequest",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"GRAHAM\",\r\n    \"surname\": \"WEAVER\",\r\n    \"dob\": \"1939-10-01\",\r\n    \"address\": {\r\n        \"address1\": \"80\",\r\n        \"address2\": \"Rowlands Close\",\r\n        \"postcode\": \"IV44 8TZ\"\r\n    },\r\n    \"config\": {\r\n        \"full_er\": true\r\n    },\r\n    \"actions\": [\r\n        \"address-verification\",\r\n        \"address-insights\",\r\n        \"company-officer-screening\",\r\n        \"ccj-screening\",\r\n        \"death-screening\",\r\n        \"dob-verification\",\r\n        \"insolvency-screening\",\r\n        \"lexid-match\",\r\n        \"pep-screening\",\r\n        \"sanction-screening\"\r\n    ],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						}
+					]
+				},
+				{
+					"name": "Bank Account Verification",
+					"item": [
+						{
+							"name": "Account holder deceased",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"MARK\",\r\n    \"surname\": \"ADOLFSON\",\r\n    \"dob\": \"1984-11-21\",\r\n    \"address\": {\r\n        \"address1\": \"1\",\r\n        \"postcode\": \"SK164BP\"\r\n    },\r\n    \"bank_details\": {\r\n        \"sort_code\": \"070116\",\r\n        \"account_number\": \"00065090\"\r\n    },\r\n    \"actions\": [\r\n        \"bank-account-verification\"\r\n    ],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Account closed",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"Tanya\",\r\n    \"surname\": \"Pealing\",\r\n    \"dob\": \"1947-02-01\",\r\n    \"address\": {\r\n        \"address1\": \"1, Ben Ezra Court\",\r\n        \"address2\": \"Asolando Drive\",\r\n        \"postcode\": \"SE17 1EH\"\r\n    },\r\n    \"bank_details\": {\r\n        \"sort_code\": \"070116\",\r\n        \"account_number\": \"00003554\"\r\n    },\r\n    \"actions\": [\r\n        \"bank-account-verification\"\r\n    ],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Invalid",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"David\",\r\n    \"surname\": \"Archer\",\r\n    \"dob\": \"1947-02-01\",\r\n    \"address\": {\r\n        \"address1\": \"530 High Street\",\r\n        \"address2\": \"Westbury\",\r\n        \"postcode\": \"BA13 3BN\"\r\n    },\r\n    \"bank_details\": {\r\n        \"sort_code\": \"111111\",\r\n        \"account_number\": \"11111111\"\r\n    },\r\n    \"actions\": [\r\n        \"bank-account-verification\"\r\n    ],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "No Match",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"Mark\",\r\n    \"surname\": \"Adolfson\",\r\n    \"dob\": \"1984-10-28\",\r\n    \"address\": {\r\n        \"address1\": \"1 Argyll Terrace\",\r\n        \"address2\": \"Tobertmory\",\r\n        \"address3\": \"Isle of Mull\",\r\n        \"postcode\": \"PA75 6PB\"\r\n    },\r\n    \"bank_details\": {\r\n        \"sort_code\": \"070216\",\r\n        \"account_number\": \"00136076\"\r\n    },\r\n    \"actions\": [\r\n        \"bank-account-verification\"\r\n    ],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Match",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"Mark\",\r\n    \"surname\": \"Adolfson\",\r\n    \"dob\": \"1984-10-28\",\r\n    \"address\": {\r\n        \"address1\": \"1 Argyll Terrace\",\r\n        \"address2\": \"Tobertmory\",\r\n        \"address3\": \"Isle of Mull\",\r\n        \"postcode\": \"PA75 6PB\"\r\n    },\r\n    \"bank_details\": {\r\n        \"sort_code\": \"070116\",\r\n        \"account_number\": \"00136076\"\r\n    },\r\n    \"actions\": [\r\n        \"bank-account-verification\"\r\n    ],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						}
+					]
+				},
+				{
+					"name": "CCJ Screening",
+					"item": [
+						{
+							"name": "CCJ outstanding",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"JACK\",\r\n    \"surname\": \"DAVIES\",\r\n    \"dob\": \"1978-08-07\",\r\n    \"address\": {\r\n        \"address1\": \"230 Julius Road\",\r\n        \"address2\": \"Bristol\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"actions\": [\"ccj-screening\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						}
+					]
+				},
+				{
+					"name": "Company Officer Screening",
+					"item": [
+						{
+							"name": "Company officer screening example",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"CAROL\",\r\n    \"surname\": \"LAMBERT\",\r\n    \"dob\": \"1960-01-03\",\r\n    \"address\": {\r\n        \"address1\": \"303 IDVERIFIER ST\",\r\n        \"address2\": \"MEPAL\",\r\n        \"address3\": \"ELY\",\r\n        \"postcode\": \"CB6 2AG\"\r\n    },\r\n    \"actions\": [\"company-officer-screening\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						}
+					]
+				},
+				{
+					"name": "Credit Active",
+					"item": [
+						{
+							"name": "Experian Lenders",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"FRANK\",\r\n    \"surname\": \"MARSHALL\",\r\n    \"dob\": \"1961-05-01\",\r\n    \"address\": {\r\n        \"address1\": \"84 ROWLANDS CLOSE\",\r\n        \"address2\": \"BARNTON MILLS\",\r\n        \"address3\": \"TRAINING TOWN\",\r\n        \"postcode\": \"IV44 8TZ\"\r\n    },\r\n    \"actions\": [\r\n        \"credit-active\"\r\n    ],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						}
+					]
+				},
+				{
+					"name": "Death Screening",
+					"item": [
+						{
+							"name": "Death Screening Example - DRI",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"GRAHAM\",\r\n    \"surname\": \"WEBSTER\",\r\n    \"dob\": \"1932-05-02\",\r\n    \"address\": {\r\n        \"address1\": \"Upper Hill Farm\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"actions\": [\"death-screening\"],\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"TEST\",\r\n    \"scorecard_id\": \"{{scorecardId}}\",\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Death Screening Example - Probate",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"ANDREW\",\r\n    \"middlename\": \"CRAIG\",\r\n    \"surname\": \"COLLINS\",\r\n    \"dob\": \"1926-09-21\",\r\n    \"address\": {\r\n        \"address1\": \"205\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"actions\": [\"death-screening\"],\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"TEST\",\r\n    \"scorecard_id\": \"{{scorecardId}}\",\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						}
+					]
+				},
+				{
+					"name": "DOB Verification",
+					"item": [
+						{
+							"name": "DOB valid against Experian",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"GRAHAM\",\r\n    \"surname\": \"WEAVER\",\r\n    \"dob\": \"1939-10-01\",\r\n    \"address\": {\r\n        \"address1\": \"80\",\r\n        \"postcode\": \"IV44 8TZ\"\r\n    },\r\n    \"actions\": [\"dob-verification\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "DOB valid against LexisNexis",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{  \r\n    \"forename\": \"GRAHAM\",\r\n    \"surname\": \"WEAVER\",\r\n    \"dob\": \"1939-10-01\",\r\n    \"address\": {\r\n        \"address1\": \"80\",\r\n        \"postcode\": \"IV44 8TZ\"\r\n    },\r\n    \"actions\": [\"dob-verification\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						}
+					]
+				},
+				{
+					"name": "Driving Licence Validation",
+					"item": [
+						{
+							"name": "Valid",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"ROY\",\r\n    \"surname\": \"STONE\",\r\n    \"dob\": \"1976-04-11\",\r\n    \"address\": {\r\n        \"address1\": \"200 Julius Road\",\r\n        \"address2\": \"Bristol\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"gender\": \"M\",\r\n    \"driving_licence_number\": \"STONE704116R99FG\",\r\n    \"actions\": [\"driving-licence-validation\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Middle name mismatch",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"FIONA\",\r\n    \"middlename\": \"ROSS\",\r\n    \"surname\": \"STONE\",\r\n    \"dob\": \"1976-08-10\",\r\n    \"address\": {\r\n        \"address1\": \"200 Julius Road\",\r\n        \"address2\": \"Bristol\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"gender\": \"F\",\r\n    \"driving_licence_number\": \"STONE758106FF9WS\",\r\n    \"actions\": [\"driving-licence-validation\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Surname mismatch",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"LAURA\",\r\n    \"surname\": \"STONE\",\r\n    \"dob\": \"1984-02-15\",\r\n    \"address\": {\r\n        \"address1\": \"Flat 1 200 Julius Road\",\r\n        \"address2\": \"Bristol\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"gender\": \"F\",\r\n    \"driving_licence_number\": \"JONES852154L99YG\",\r\n    \"actions\": [\"driving-licence-validation\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "DOB mismatch",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"HEATHER\",\r\n    \"middlename\": \"JANE\",\r\n    \"surname\": \"RUSSELL\",\r\n    \"dob\": \"1986-12-01\",\r\n    \"address\": {\r\n        \"address1\": \"201 Julius Road\",\r\n        \"address2\": \"Bristol\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"gender\": \"F\",\r\n    \"driving_licence_number\": \"RUSSE860215HJ9JG\",\r\n    \"actions\": [\"driving-licence-validation\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						}
+					]
+				},
+				{
+					"name": "Email Risk",
+					"item": [
+						{
+							"name": "Very low risk",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"KEITH\",\r\n    \"surname\": \"WILKINSON\",\r\n    \"emails\": [\r\n        {\r\n            \"email\": \"wilkinsonk72@lnrstestuk.co.uk\"\r\n        }\r\n    ],\r\n    \"actions\": [\"email-risk\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Low risk",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"SARAH\",\r\n    \"surname\": \"MORGAN\",\r\n    \"emails\": [\r\n        {\r\n            \"email\": \"smorgan@lnrstestuk.co.uk\"\r\n        }\r\n    ],\r\n    \"actions\": [\"email-risk\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Moderate risk",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"JACK\",\r\n    \"surname\": \"DAVIES\",\r\n    \"emails\": [\r\n        {\r\n            \"email\": \"thejack@lnrstestuk.co.uk\"\r\n        }\r\n    ],\r\n    \"actions\": [\"email-risk\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Review",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"ERIKA\",\r\n    \"surname\": \"MUSTERMANN\",\r\n    \"emails\": [\r\n        {\r\n            \"email\": \"emustermann@lnrstestuk.co.uk\"\r\n        }\r\n    ],\r\n    \"actions\": [\"email-risk\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "High risk",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"ANGELA\",\r\n    \"surname\": \"SPECIMEN\",\r\n    \"emails\": [\r\n        {\r\n            \"email\": \"AUK-S@lnrstestuk.co.uk\"\r\n        }\r\n    ],\r\n    \"actions\": [\"email-risk\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Very high risk",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"ERIC\",\r\n    \"surname\": \"DAVIES\",\r\n    \"emails\": [\r\n        {\r\n            \"email\": \"emd@lnrstestuk.co.uk\"\r\n        }\r\n    ],\r\n    \"actions\": [\"email-risk\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Very high risk (Fraud review)",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"ABIGAIL\",\r\n    \"surname\": \"SWEENEY\",\r\n    \"emails\": [\r\n        {\r\n            \"email\": \"absthebarber@lnrstestuk.co.uk\"\r\n        }\r\n    ],\r\n    \"actions\": [\"email-risk\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						}
+					]
+				},
+				{
+					"name": "Insolvency Screening",
+					"item": [
+						{
+							"name": "Individual Voluntary Arrangement (IVA)",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"CHARLES\",\r\n    \"surname\": \"TOMKINSON\",\r\n    \"dob\": \"1955-08-16\",\r\n    \"address\": {\r\n        \"address1\": \"206 Julius Road\",\r\n        \"address2\": \"Bristol\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"actions\": [\"insolvency-screening\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Bankruptcy (England & Wales)",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"MARGARET\",\r\n    \"middlename\": \"WINIFRED\",\r\n    \"surname\": \"TOMKINSON\",\r\n    \"dob\": \"1956-05-24\",\r\n    \"address\": {\r\n        \"address1\": \"206 Julius Road\",\r\n        \"address2\": \"Bristol\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"actions\": [\"insolvency-screening\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						}
+					]
+				},
+				{
+					"name": "LexId Match",
+					"item": [
+						{
+							"name": "Lexid match example",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"BELLA\",\r\n    \"surname\": \"HENDERSON\",\r\n    \"dob\": \"1985-07-17\",\r\n    \"address\": {\r\n        \"address1\": \"204\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"actions\": [\"lexid-match\"],\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"TEST\",\r\n    \"scorecard_id\": \"{{scorecardId}}\",\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						}
+					]
+				},
+				{
+					"name": "NFI Amberhill",
+					"item": [
+						{
+							"name": "Driving licence check",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"ANDREW\",\r\n    \"middlename\": \"CRAIG\",\r\n    \"surname\": \"COLLINS\",\r\n    \"dob\": \"1926-09-21\",\r\n    \"driving_licence_number\": \"COLLI209216AC9FG\",\r\n    \"actions\": [\"nfi-amberhill\"],\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"TEST\",\r\n    \"scorecard_id\": \"{{scorecardId}}\",\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "ID card check",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"ANDREW\",\r\n    \"middlename\": \"CRAIG\",\r\n    \"surname\": \"COLLINS\",\r\n    \"dob\": \"1926-09-21\",\r\n    \"id_card_number\": \"1234567897\",\r\n    \"actions\": [\"nfi-amberhill\"],\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"TEST\",\r\n    \"scorecard_id\": \"{{scorecardId}}\",\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "NHS number check",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"GEORGIA\",\r\n    \"surname\": \"TILLER\",\r\n    \"dob\": \"1986-10-24\",\r\n    \"nhs_number\": \"7293090064\",\r\n    \"actions\": [\"nfi-amberhill\"],\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"TEST\",\r\n    \"scorecard_id\": \"{{scorecardId}}\",\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "NI number check",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"STAY\",\r\n    \"surname\": \"ROBB\",\r\n    \"dob\": \"1967-10-30\",\r\n    \"ni_number\": \"HW518037A\",\r\n    \"actions\": [\"nfi-amberhill\"],\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"TEST\",\r\n    \"scorecard_id\": \"{{scorecardId}}\",\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Passport check",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"BARRY\",\r\n    \"middlename\": \"BRYAN\",\r\n    \"surname\": \"PINE\",\r\n    \"dob\": \"1960-03-07\",\r\n    \"actions\": [\"nfi-amberhill\"],\r\n    \"passport\": { \r\n        \"number\": \"123456789\"\r\n    },\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"TEST\",\r\n    \"scorecard_id\": \"{{scorecardId}}\",\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Travel visa check",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"ANDREW\",\r\n    \"middlename\": \"CRAIG\",\r\n    \"surname\": \"COLLINS\",\r\n    \"dob\": \"1926-09-21\",\r\n    \"travel_visa_number\": \"700101111\",\r\n    \"actions\": [\"nfi-amberhill\"],\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"TEST\",\r\n    \"scorecard_id\": \"{{scorecardId}}\",\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						}
+					]
+				},
+				{
+					"name": "NI Number Validation",
+					"item": [
+						{
+							"name": "Ni number validation example",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"BELLA\",\r\n    \"surname\": \"HENDERSON\",\r\n    \"ni_number\": \"AB123456A\",\r\n    \"actions\": [\r\n        \"ni-number-validation\"\r\n    ],\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"TEST\",\r\n    \"scorecard_id\": \"{{scorecardId}}\",\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						}
+					]
+				},
+				{
+					"name": "Passport Validation",
+					"item": [
+						{
+							"name": "Valid Passport MRZ",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"ROY\",\r\n    \"surname\": \"STONE\",\r\n    \"dob\": \"1976-04-11\",\r\n    \"address\": {\r\n        \"address1\": \"200 Julius Road\",\r\n        \"address2\": \"Bristol\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"gender\": \"M\",\r\n    \"passport\": {\r\n        \"mrz_line2\": {\r\n            \"part1\": \"L65284563\",\r\n            \"part2\": \"8\",\r\n            \"part3\": \"GBR\",\r\n            \"part4\": \"7604119\",\r\n            \"part5\": \"M\",\r\n            \"part6\": \"2201018\",\r\n            \"part7\": \"B85475BB<<<<<<\",\r\n            \"part8\": \"06\"\r\n        }\r\n    },\r\n    \"actions\": [\r\n        \"passport-validation\"\r\n    ],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Gender mismatch",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"ROY\",\r\n    \"surname\": \"STONE\",\r\n    \"dob\": \"1976-04-11\",\r\n    \"address\": {\r\n        \"address1\": \"200 Julius Road\",\r\n        \"address2\": \"Bristol\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"gender\": \"M\",\r\n    \"passport\": {\r\n        \"mrz_line2\": {\r\n            \"part1\": \"L65284563\",\r\n            \"part2\": \"8\",\r\n            \"part3\": \"GBR\",\r\n            \"part4\": \"7604119\",\r\n            \"part5\": \"F\",\r\n            \"part6\": \"2201018\",\r\n            \"part7\": \"B85475BB<<<<<<\",\r\n            \"part8\": \"06\"\r\n        }\r\n    },\r\n    \"actions\": [\r\n        \"passport-validation\"\r\n    ],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "DOB Mismatch",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"ROY\",\r\n    \"surname\": \"STONE\",\r\n    \"dob\": \"1976-04-11\",\r\n    \"address\": {\r\n        \"address1\": \"200 Julius Road\",\r\n        \"address2\": \"Bristol\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"gender\": \"M\",\r\n    \"passport\": {\r\n        \"mrz_line2\": {\r\n            \"part1\": \"L65284563\",\r\n            \"part2\": \"8\",\r\n            \"part3\": \"GBR\",\r\n            \"part4\": \"7704119\",\r\n            \"part5\": \"M\",\r\n            \"part6\": \"2701013\",\r\n            \"part7\": \"B85475BB<<<<<<\",\r\n            \"part8\": \"06\"\r\n        }\r\n    },\r\n    \"actions\": [\r\n        \"passport-validation\"\r\n    ],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "MRZ check digits incorrect",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"HEATHER\",\r\n    \"middlename\": \"JANE\",\r\n    \"surname\": \"RUSSEL\",\r\n    \"dob\": \"1946-04-21\",\r\n    \"address\": {\r\n        \"address1\": \"201 Julius Road\",\r\n        \"address2\": \"Bristol\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"gender\": \"F\",\r\n    \"passport\": {\r\n        \"mrz_line2\": {\r\n            \"part1\": \"303681736\",\r\n            \"part2\": \"5\",\r\n            \"part3\": \"GBR\",\r\n            \"part4\": \"4604211\",\r\n            \"part5\": \"F\",\r\n            \"part6\": \"3001019\",\r\n            \"part7\": \"<<<<<<<<<<<<<<\",\r\n            \"part8\": \"01\"\r\n        }\r\n    },\r\n    \"actions\": [\r\n        \"passport-validation\"\r\n    ],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Expired",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"HEATHER\",\r\n    \"surname\": \"RUSSEL\",\r\n    \"dob\": \"1946-04-21\",\r\n    \"address\": {\r\n        \"address1\": \"201 Julius Road\",\r\n        \"address2\": \"Bristol\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"gender\": \"F\",\r\n    \"passport\": {\r\n        \"mrz_line2\": {\r\n            \"part1\": \"303681736\",\r\n            \"part2\": \"5\",\r\n            \"part3\": \"GBR\",\r\n            \"part4\": \"4604211\",\r\n            \"part5\": \"F\",\r\n            \"part6\": \"1206049\",\r\n            \"part7\": \"<<<<<<<<<<<<<<\",\r\n            \"part8\": \"04\"\r\n        }\r\n    },\r\n    \"actions\": [\r\n        \"passport-validation\"\r\n    ],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						}
+					]
+				},
+				{
+					"name": "PEP Screening",
+					"item": [
+						{
+							"name": "Pep screening example 1",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"ROBERT\",\r\n    \"middle\": \"GABRIEL\",\r\n    \"surname\": \"MUGABE\",\r\n    \"dob\": \"1924-02-21\",\r\n    \"actions\": [\"pep-screening\"],\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"TEST\",\r\n    \"scorecard_id\": \"{{scorecardId}}\",\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Pep screening example 2",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"ALEXANDER\",\r\n    \"middlename\": \"WILLIAM BORIS DE PFEFFEL\",\r\n    \"surname\": \"JOHNSON\",\r\n    \"actions\": [\"pep-screening\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Pep screening example 3",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"KEIR\",\r\n    \"middlename\": \"RODNEY\",\r\n    \"surname\": \"STARMER\",\r\n    \"actions\": [\"pep-screening\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						}
+					]
+				},
+				{
+					"name": "Sanction Screening",
+					"item": [
+						{
+							"name": "Sanction example 1",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"BASHAR\",\r\n    \"surname\": \"AL-ASSAD\",\r\n    \"actions\": [\"sanction-screening\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "Sanction example 2",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											""
+										],
+										"type": "text/javascript",
+										"packages": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"ROBERT\",\r\n    \"middle\": \"GABRIEL\",\r\n    \"surname\": \"MUGABE\",\r\n    \"dob\": \"1924-02-21\",\r\n    \"actions\": [\"sanction-screening\"],\r\n    \"enduser_agreement\": true,\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						}
+					]
+				},
+				{
+					"name": "PRS",
+					"item": [
+						{
+							"name": "PRS verification - Multiple matches",
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"HEATHER\",\r\n    \"surname\": \"RUSSELL\",\r\n    \"address\": {\r\n        \"address1\": \"201\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"eoov-mam-1\",\r\n    \"actions\": [\"prs-verification\"],\r\n    \"test\": true\r\n}",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "PRS verification- No Address Match",
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "\r\n{\r\n    \"forename\": \"JACK\",\r\n    \"surname\": \"DAVIES\",\r\n    \"dob\": \"1978-08-07\",\r\n    \"address\": {\r\n        \"address1\": \"24\",\r\n        \"postcode\": \"PL14 8QN\"\r\n    },\r\n    \"actions\": [\"prs-verification\"],\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"eoov-nam-1\",\r\n    \"test\": true   \r\n}\r\n",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "PRS verification -Postcode Invalid",
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"HEATHER\",\r\n    \"surname\": \"RUSSELL\",\r\n    \"address\": {\r\n        \"address1\": \"201\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"eoov-pi-1\",\r\n    \"actions\": [\"prs-verification\"],\r\n    \"test\": true\r\n}\r\n",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "PRS verification- Full Match",
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"HEATHER\",\r\n    \"surname\": \"RUSSELL\",\r\n    \"address\": {\r\n        \"address1\": \"201\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"eoov-fm-1\",\r\n    \"actions\": [\"prs-verification\"],\r\n    \"test\": true\r\n}\r\n",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "PRS verification- Surname Partial Match",
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"HEATHER\",\r\n    \"surname\": \"RUSSELL\",\r\n    \"address\": {\r\n        \"address1\": \"201\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"eoov-snpm-1\",\r\n    \"actions\": [\"prs-verification\"],\r\n    \"test\": true\r\n}\r\n",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "PRS verification- Forename Partial Match",
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"HEATHER\",\r\n    \"surname\": \"RUSSELL\",\r\n    \"address\": {\r\n        \"address1\": \"201\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"eoov-fnpm-1\",\r\n    \"actions\": [\"prs-verification\"],\r\n    \"test\": true\r\n}\r\n",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "PRS verification- Middle Name Match (Historical)",
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"HEATHER\",\r\n    \"surname\": \"RUSSELL\",\r\n    \"address\": {\r\n        \"address1\": \"201\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"eoov-mnm-1\",\r\n    \"actions\": [\"prs-verification\"],\r\n    \"test\": true\r\n}\r\n",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "PRS verification- String Match",
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"HEATHER\",\r\n    \"surname\": \"RUSSELL\",\r\n    \"address\": {\r\n        \"address1\": \"201\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"eoov-nsm-1\",\r\n    \"actions\": [\"prs-verification\"],\r\n    \"test\": true\r\n}\r\n",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "PRS verification- No Match",
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"HEATHER\",\r\n    \"surname\": \"RUSSELL\",\r\n    \"address\": {\r\n        \"address1\": \"201\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"eoov-nm-1\",\r\n    \"actions\": [\"prs-verification\"],\r\n    \"test\": true\r\n}\r\n",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "PRS verification- Historical Match",
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"HEATHER\",\r\n    \"surname\": \"RUSSELL\",\r\n    \"address\": {\r\n        \"address1\": \"201\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"eoov-hm-1\",\r\n    \"actions\": [\"prs-verification\"],\r\n    \"test\": true\r\n}\r\n",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "PRS verification- Out of hours",
+							"request": {
+								"method": "POST",
+								"header": [],
+								"body": {
+									"mode": "raw",
+									"raw": "{\r\n    \"forename\": \"HEATHER\",\r\n    \"surname\": \"RUSSELL\",\r\n    \"address\": {\r\n        \"address1\": \"201\",\r\n        \"postcode\": \"BS7 8EU\"\r\n    },\r\n    \"enduser_agreement\": true,\r\n    \"reference\": \"eoov-ooh-1\",\r\n    \"actions\": [\"prs-verification\"],\r\n    \"test\": true\r\n}\r\n",
+									"options": {
+										"raw": {
+											"language": "json"
+										}
+									}
+								},
+								"url": {
+									"raw": "{{baseUrl}}/v1/reports",
+									"host": [
+										"{{baseUrl}}"
+									],
+									"path": [
+										"v1",
+										"reports"
+									]
+								}
+							},
+							"response": []
+						}
+					]
+				}
+			]
+		}
+	],
+	"auth": {
+		"type": "bearer",
+		"bearer": [
+			{
+				"key": "token",
+				"value": "{{accessToken}}",
+				"type": "string"
+			}
+		]
+	},
+	"event": [
+		{
+			"listen": "prerequest",
+			"script": {
+				"type": "text/javascript",
+				"packages": {},
+				"exec": [
+					""
+				]
+			}
+		},
+		{
+			"listen": "test",
+			"script": {
+				"type": "text/javascript",
+				"packages": {},
+				"exec": [
+					""
+				]
+			}
+		}
+	],
+	"variable": [
+		{
+			"key": "accessToken",
+			"value": ""
+		},
+		{
+			"key": "scorecardId",
+			"value": ""
+		},
+		{
+			"key": "resourceId",
+			"value": ""
+		},
+		{
+			"key": "authUrl",
+			"value": "https://sandbox.sso.api.lexisnexisrisk.co.uk",
+			"type": "string"
+		},
+		{
+			"key": "baseUrl",
+			"value": "https://sandbox.idu.api.lexisnexisrisk.co.uk/v1",
+			"type": "string"
+		},
+		{
+			"key": "clientId",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "clientSecret",
+			"value": "",
+			"type": "string"
+		}
+	]
+}
