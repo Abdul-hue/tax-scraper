@@ -65,9 +65,10 @@ async def get_tax_valuation(
     student_loan = urllib.parse.unquote(student_loan)
     tax_code = urllib.parse.unquote(tax_code)
 
+    # RR4: amounts are personal financial data -- only whether each was given.
     logger.info(
-        "TAXMAN ROUTE PARAMS: salary=%s salary_period=%s rental_income=%s rental_expenses=%s",
-        salary, salary_period, rental_income, rental_expenses
+        "TAXMAN ROUTE PARAMS: salary_period=%s rental_income_given=%s rental_expenses_given=%s",
+        salary_period, bool(rental_income), bool(rental_expenses)
     )
 
     result = await run_tax_scraper(
@@ -141,6 +142,27 @@ async def get_house_price_index(
         to_year=to_year,
         to_quarter=to_quarter,
     )
+    return scraper_response(result)
+
+
+@api_router.get("/scrapers/rightmove", tags=["scrapers"])
+async def get_rightmove_valuation(address: str, postcode: str = ""):
+    """
+    Rightmove instant valuation ("Rightmove estimate") and sale history for one property.
+    `address` is the full address, e.g. "15 Coatham Vale, Stockton-On-Tees, TS16 0RA";
+    `postcode` is only needed when the address does not contain it.
+    If the address cannot be matched, `candidates` lists the addresses Rightmove offers.
+    """
+    from app.scrapers.service import run_rightmove_scraper
+    result = await run_rightmove_scraper(address=address, postcode=postcode)
+    return scraper_response(result)
+
+
+@api_router.get("/scrapers/rightmove/addresses", tags=["scrapers"])
+async def get_rightmove_addresses(postcode: str):
+    """Addresses Rightmove lists for a postcode (to pick one before valuing it)."""
+    from app.scrapers.service import run_rightmove_addresses
+    result = await run_rightmove_addresses(postcode=postcode)
     return scraper_response(result)
 
 
@@ -247,7 +269,9 @@ async def landregistry_scraper(
 @api_router.get("/scrapers/landregistry/result", tags=["scrapers"])
 async def landregistry_bg_result(message_id: str):
     """The stored outcome of a gateway order placed with `message_id` -- for a caller
-    that gave up waiting. `code` "in_progress" while it runs, "not_found" if unknown."""
+    that gave up waiting. `code` "in_progress" while it runs. No readable record for a valid
+    id is `code` "transport", `stage` "unknown" (no record never proves nothing was ordered);
+    "not_found" only for an empty or malformed id."""
     from scrapers.landregistry_bg.service import stored_result
     return scraper_response(stored_result(message_id))
 
@@ -299,8 +323,29 @@ async def get_idu(
     mobile2: str = "",
     landline: str = "",
     landline2: str = "",
+    method: str = "",
 ):
-    from app.scrapers.service import run_idu_scraper
+    """IDU (TraceSmart) person search.
+
+    `method=scraper` runs the browser scraper; `method=api` the provider's API
+    (scrapers/idu_api) -- same response keys, plus `source` "idu_api" and `code`.
+    No `method` (how CAT calls this): the server's IDU_DEFAULT_METHOD, which
+    defaults to "scraper". `username` / `password` apply to the scraper only."""
+    from app.scrapers.service import run_idu_scraper, run_idu_api_search, resolve_idu_method
+
+    try:
+        chosen = resolve_idu_method(method)
+    except ValueError as e:
+        return scraper_response({"status": "error", "error": str(e), "code": "invalid"})
+
+    if chosen == "api":
+        result = await run_idu_api_search(
+            forename=forename, surname=surname, dd=dd, mm=mm, yyyy=yyyy, gender=gender,
+            middlename=middlename, reference=reference, house=house, street=street,
+            town=town, postcode=postcode, email=email, email2=email2, mobile=mobile,
+            mobile2=mobile2, landline=landline, landline2=landline2,
+        )
+        return scraper_response(result)
 
     result = await run_idu_scraper(
         username=username,
@@ -355,6 +400,10 @@ async def get_child_maintenance(payload: dict = Body(...)):
     """
     Run the GOV.UK child maintenance calculator scraper.
     """
+    # RR4: names and income in the JSON body are masked in this request's logs
+    # (query-string routes are covered by the request-timing middleware).
+    from app.core.log_privacy import register_payload
+    register_payload(payload)
     result = await run_child_maintenance_scraper(
         role=payload.get("role", "paying"),
         multiple_receiving_parents=payload.get("multiple_receiving_parents", False),

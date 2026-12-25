@@ -19,6 +19,7 @@ function App() {
     const [postcode, setPostcode] = useState('LS278RR')
     const [plate, setPlate] = useState('LL18TBO')
     const [mousepricePostcode, setMousepricePostcode] = useState('LN6 9XY')
+    const [rightmoveAddress, setRightmoveAddress] = useState('15 Coatham Vale, Stockton-On-Tees, TS16 0RA')
     const [propertydataAddress, setPropertydataAddress] = useState('15 Coatham Vale, Stockton-On-Tees, TS16 0RA')
     // Set when an address is picked from PropertyData's list; cleared when the address is typed
     const [propertydataUprn, setPropertydataUprn] = useState('')
@@ -53,6 +54,8 @@ function App() {
     })
     const updateIduData = (key, value) => setIduData(prev => ({ ...prev, [key]: value }))
 
+    // 'scraper' = browser automation of TraceSmart, 'api' = the provider's IDU API (no browser)
+    const [iduMethod, setIduMethod] = useState('scraper')
     const [iduSessionId, setIduSessionId] = useState(null)
     const [iduStatus, setIduStatus] = useState('idle') // idle | starting | awaiting_otp | processing | complete | error
     const [otpInput, setOtpInput] = useState('')
@@ -186,7 +189,9 @@ function App() {
         setResult(null)
         setScrapeError('')
 
-        if (activeTab === 'idu') {
+        // The scraper runs in the background and is polled; the API search is one
+        // ordinary request (handled with the other tabs below).
+        if (activeTab === 'idu' && iduMethod === 'scraper') {
             setLoading(true)
             setIduStatus('starting')
             try {
@@ -291,6 +296,9 @@ function App() {
                 endpoint = `/api/scrapers/landregistry?${params.toString()}`
             } else if (activeTab === 'mouseprice') {
                 endpoint = `/api/scrapers/mouseprice?postcode=${mousepricePostcode}`
+            } else if (activeTab === 'rightmove') {
+                endpoint = `/api/scrapers/rightmove?${new URLSearchParams({ address: rightmoveAddress }).toString()}`
+                timeout = 300000; // up to 3 proxies + direct, each a full browser run
             } else if (activeTab === 'propertydata') {
                 const params = new URLSearchParams({ address: propertydataAddress })
                 if (propertydataUprn) params.set('uprn', propertydataUprn)
@@ -309,8 +317,9 @@ function App() {
                 endpoint = `/api/scrapers/eiir?${params.toString()}`
                 timeout = 300000;
             } else if (activeTab === 'idu') {
-                endpoint = `/api/scrapers/idu?${new URLSearchParams(iduData).toString()}`
-                timeout = 300000; // 5 mins for IDU
+                endpoint = `/api/scrapers/idu?${new URLSearchParams({ ...iduData, method: iduMethod }).toString()}`
+                // API: connect + read timeouts are 10s + 60s, plus at most a short rate-limit wait
+                timeout = iduMethod === 'api' ? 120000 : 300000;
             }
 
             endpoint += (endpoint.includes('?') ? '&' : '?') + `_t=${Date.now()}`
@@ -521,6 +530,7 @@ function App() {
                     { id: 'council', label: 'Council Tax', icon: <MapPin size={18} /> },
                     { id: 'parkers', label: 'Parkers', icon: <Car size={18} /> },
                     { id: 'mouseprice', label: 'Mouseprice', icon: <Home size={18} /> },
+                    { id: 'rightmove', label: 'Rightmove', icon: <Home size={18} /> },
                     { id: 'propertydata', label: 'PropertyData', icon: <Home size={18} /> },
                     { id: 'nationwide', label: 'Nationwide HPI', icon: <Home size={18} /> },
                     { id: 'lps', label: 'LPS Valuation', icon: <Building2 size={18} /> },
@@ -712,6 +722,19 @@ function App() {
                         </div>
                     )}
 
+                    {activeTab === 'rightmove' && (
+                        <div className="form-group">
+                            <label>Full address including postcode</label>
+                            <input type="text" className="input-field" value={rightmoveAddress} onChange={e => setRightmoveAddress(e.target.value)} placeholder="e.g. 15 Coatham Vale, Stockton-On-Tees, TS16 0RA" />
+                            <p style={{ fontSize: '0.7rem', color: '#8b949e', marginTop: 6 }}>
+                                House number or name must match Rightmove's address list. If it doesn't, the addresses Rightmove offers are listed so you can pick one.
+                            </p>
+                            <p style={{ fontSize: '0.7rem', color: '#f6b93b', marginTop: 4 }}>
+                                Rightmove only shows estimates to signed-in users. The first time (or when the login expires), a Chrome window opens: sign in there within 3 minutes and the result appears here. Later runs stay hidden.
+                            </p>
+                        </div>
+                    )}
+
                     {activeTab === 'propertydata' && (
                         <div className="form-group">
                             <label>Full address including postcode</label>
@@ -870,6 +893,28 @@ function App() {
 
                     {activeTab === 'idu' && (
                         <div className="form-grid">
+                            <div className="form-group" style={{ gridColumn: 'span 2' }}>
+                                <label>Method</label>
+                                <div style={{ display: 'flex', gap: 8 }}>
+                                    {[['scraper', 'IDU Scraper (browser)'], ['api', 'IDU API Search']].map(([value, label]) => (
+                                        <button type="button" key={value} className="input-field"
+                                            onClick={() => setIduMethod(value)}
+                                            style={{
+                                                flex: 1, cursor: 'pointer',
+                                                fontWeight: iduMethod === value ? 600 : 400,
+                                                borderColor: iduMethod === value ? '#58a6ff' : undefined,
+                                                color: iduMethod === value ? '#58a6ff' : undefined,
+                                            }}>
+                                            {label}
+                                        </button>
+                                    ))}
+                                </div>
+                                {iduMethod === 'api' && (
+                                    <p style={{ marginTop: 6, fontSize: '0.8rem', color: 'var(--text-dim)' }}>
+                                        LexisNexis IDU API with the server's credentials: no browser, no TraceSmart login or one-time code. Each search is a paid report; emails and phone numbers are not sent.
+                                    </p>
+                                )}
+                            </div>
                             <div className="form-group">
                                 <label>Forename *</label>
                                 <input type="text" className="input-field" required value={iduData.forename} onChange={e => updateIduData('forename', e.target.value)} />
@@ -1194,8 +1239,9 @@ function App() {
                             <div style={{ display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'center' }}>
                                 <span className="loading-spinner"></span>
                                 <span>
-                                    {iduStatus === 'starting' ? 'Initializing IDU...' : 
-                                     iduStatus === 'processing' ? 'Processing Search...' : 
+                                    {activeTab === 'idu' && iduMethod === 'api' ? 'Searching IDU API...' :
+                                     iduStatus === 'starting' ? 'Initializing IDU...' :
+                                     iduStatus === 'processing' ? 'Processing Search...' :
                                      activeTab === 'child-maintenance' ? 'Running Calculation...' :
                                      'Running Scraper...'}
                                 </span>
@@ -1575,6 +1621,67 @@ function App() {
                             </div>
                         )}
 
+                        {activeTab === 'rightmove' && (
+                            <div>
+                                {!result.success && (
+                                    <div style={{ padding: '20px 16px', background: 'rgba(246,185,59,0.06)', border: '1px solid rgba(246,185,59,0.25)', borderRadius: 10, marginBottom: 16 }}>
+                                        <h3 style={{ color: '#f6b93b', fontWeight: '700', fontSize: '1.05rem', marginBottom: 8 }}>
+                                            No Rightmove estimate{result.matched_address ? ` for ${result.matched_address}` : ''}
+                                        </h3>
+                                        <p style={{ color: '#c9d1d9', fontSize: '0.875rem', lineHeight: '1.6' }}>{result.error}</p>
+                                        {result.candidates?.length > 0 && (
+                                            <div style={{ marginTop: 12 }}>
+                                                <p style={{ color: '#8b949e', fontSize: '0.8rem', marginBottom: 6 }}>Click an address to use it, then run again:</p>
+                                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                                                    {result.candidates.map(c => (
+                                                        <button key={c} type="button" className="tab" style={{ fontSize: '0.75rem', padding: '4px 10px' }}
+                                                            onClick={() => setRightmoveAddress(c)}>{c}</button>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+
+                                {result.success && (
+                                    <table>
+                                        <thead><tr><th>Address</th><th>Rightmove Estimate</th><th>Range</th><th>Since Last Sold</th><th>Vs Last Month</th><th>Updated</th></tr></thead>
+                                        <tbody>
+                                            <tr>
+                                                <td>{result.matched_address}</td>
+                                                <td style={{ color: '#56d364', fontWeight: 'bold' }}>{result.estimate}</td>
+                                                <td>{result.estimate_range}</td>
+                                                <td>{result.change_since_last_sold} {result.change_since_last_sold_pct && `(${result.change_since_last_sold_pct})`}{result.last_sold && <div style={{ fontSize: '0.75rem', color: '#8b949e' }}>sold {result.last_sold}</div>}</td>
+                                                <td>{result.change_vs_last_month} {result.change_vs_last_month_pct && `(${result.change_vs_last_month_pct})`}</td>
+                                                <td>{result.estimate_updated}</td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                )}
+
+                                {result.sale_history?.length > 0 && (
+                                    <>
+                                        <h4 style={{ margin: '20px 0 8px' }}>Sale history (HM Land Registry)</h4>
+                                        <table>
+                                            <thead><tr><th>Date Sold</th><th>Price</th><th>Property</th><th>Tenure</th></tr></thead>
+                                            <tbody>
+                                                {result.sale_history.map((s, i) => (
+                                                    <tr key={i}><td>{s.date}</td><td>{s.price}</td><td>{s.property_type}</td><td>{s.tenure}</td></tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </>
+                                )}
+
+                                {result.details_url && (
+                                    <a href={result.details_url} target="_blank" rel="noreferrer" style={{ display: 'inline-block', marginTop: 12, fontSize: '0.8rem', color: '#58a6ff' }}>
+                                        View on Rightmove ↗
+                                    </a>
+                                )}
+                                <ScreenshotPreview url={result.screenshot_url} />
+                            </div>
+                        )}
+
                         {activeTab === 'propertydata' && (
                             <div>
                                 {!result.success && (
@@ -1891,6 +1998,20 @@ function App() {
 
                         {activeTab === 'idu' && (
                             <div className="idu-results">
+                                <div style={{ marginBottom: 12, fontSize: '0.8rem' }}>
+                                    <span style={{ padding: '2px 8px', borderRadius: 4, fontWeight: 'bold', background: 'rgba(88,166,255,0.15)', color: '#58a6ff' }}>
+                                        {result.source === 'idu_api' ? 'IDU API' : 'IDU Scraper'}
+                                    </span>
+                                    {result.source === 'idu_api' && result.code && result.code !== 'ok' && (
+                                        <span style={{ marginLeft: 8, color: '#8b949e' }}>code: {result.code}</span>
+                                    )}
+                                </div>
+                                {result.error && (
+                                    <div style={{ padding: 14, borderRadius: 10, background: 'rgba(248,81,73,0.1)', border: '1px solid rgba(248,81,73,0.3)', color: '#f85149', marginBottom: 14, display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+                                        <span style={{ fontSize: '1rem' }}>⚠️</span>
+                                        <span style={{ fontSize: '0.88rem', lineHeight: 1.6 }}>{result.error}</span>
+                                    </div>
+                                )}
                                 <div style={{ textAlign: 'center', marginBottom: 30, padding: 20, background: 'rgba(255,255,255,0.03)', borderRadius: 12 }}>
                                     <h2 style={{ 
                                         fontSize: '2.5rem', 

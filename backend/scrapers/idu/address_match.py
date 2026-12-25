@@ -268,8 +268,9 @@ def _whole_address_or_raise(house: str, links: list, street: str) -> tuple:
         # and "6 CENTRIC CLOSE, LONDON") is one address: the shortest is taken.
         ranked.sort(key=lambda r: (r[0], -r[1]), reverse=True)
         _, idx, link = ranked[0]
-        logger.warning("IDU address: %r is not listed at the postcode; its building "
-                       "%r is picked", house, link["text"])
+        # RR4: never the house or the address text.
+        logger.warning("IDU address: the house is not listed at the postcode; its building "
+                       "(link %d) is picked", idx)
         return idx, link
     available = [lnk["text"] for lnk in links]
     if not (house or "").strip():

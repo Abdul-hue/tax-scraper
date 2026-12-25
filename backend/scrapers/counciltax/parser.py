@@ -96,6 +96,17 @@ def parse_properties(html: str, postcode: str = "") -> list:
     return []
 
 
+def incomplete_rows_message(properties: list) -> Optional[str]:
+    """Batch 3 (§C.15.9, 3a-5): rows without a band or an annual amount make the
+    result incomplete. Every row is kept (callers match the client's address in
+    them); only this message is added. None when every row is complete."""
+    short = sum(1 for p in properties
+                if not str(getattr(p, "band", "") or "").strip() or not getattr(p, "annual_amount", 0))
+    if not short:
+        return None
+    return f"Council tax results incomplete: {short} of {len(properties)} rows have no band or annual amount"
+
+
 def parse_error_message(html: str) -> Optional[str]:
     soup = BeautifulSoup(html, "html.parser")
     for selector in [".error", ".alert", ".message", "[class*='error']", "[class*='alert']"]:

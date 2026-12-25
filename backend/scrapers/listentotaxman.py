@@ -42,6 +42,7 @@ from typing import Literal, Optional
 from bs4 import BeautifulSoup
 from playwright.sync_api import Page, TimeoutError as PWTimeout, sync_playwright
 from .common.browser import get_browser_args
+from .common.naming import evidence_name
 from app.core.s3 import upload_screenshot_to_s3_sync
 
 logger = logging.getLogger(__name__)
@@ -179,23 +180,35 @@ class ListenToTaxmanScraper:
         self.slow_mo_ms  = slow_mo_ms
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
-        # Playwright context — kept open for the lifetime of this object
+        # Playwright context — kept open for the lifetime of this object.
+        # A failure part-way through must close what was already opened:
+        # the caller's `with` never reaches __exit__ when the constructor
+        # raises, and a Playwright left running would also break the next
+        # job on the same browser-executor thread.
+        self._pw       = None
+        self._browser  = None
+        self._context  = None
+        self._page     = None
         self._pw       = sync_playwright().start()
-        self._browser  = self._pw.chromium.launch(
-            headless = headless,
-            slow_mo  = slow_mo_ms,
-            args     = get_browser_args(),
-        )
-        logger.info("ListenToTaxmanScraper ready (headless=%s)", headless)
-        self._context  = self._browser.new_context(
-            viewport       = {"width": 1440, "height": 900},
-            user_agent     = (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/122.0.0.0 Safari/537.36"
-            ),
-        )
-        self._page: Page = self._context.new_page()
+        try:
+            self._browser  = self._pw.chromium.launch(
+                headless = headless,
+                slow_mo  = slow_mo_ms,
+                args     = get_browser_args(),
+            )
+            logger.info("ListenToTaxmanScraper ready (headless=%s)", headless)
+            self._context  = self._browser.new_context(
+                viewport       = {"width": 1440, "height": 900},
+                user_agent     = (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/122.0.0.0 Safari/537.36"
+                ),
+            )
+            self._page: Page = self._context.new_page()
+        except BaseException:
+            self.close()
+            raise
         # Set by _wait_for_form — may point to an iframe if form is embedded
         self._active_frame = self._page
         self._salary_selector = 'input[name="salary"]'
@@ -216,7 +229,7 @@ class ListenToTaxmanScraper:
         ----------
         config     : All form values. Uses ScrapeConfig defaults if None.
         screenshot : Save a full-page PNG to output/.
-        save_json  : Write result to output/taxman_<salary>.json.
+        save_json  : Write result to output/taxman_<salary>_<stamp>.json.
         """
         if config is None:
             config = ScrapeConfig()
@@ -260,23 +273,23 @@ class ListenToTaxmanScraper:
                 # check further down covers that case with its own message.
                 if result.payslip:
                     self._verify_gross_pay_reconciles(config, result.summary)
+                    self._verify_required_rows(config, result.summary)
 
                 # VERIFICATION: Check rental profit vs income
                 if config.rental_expenses and config.rental_income:
                     gross = result.summary.get("Gross Rental income", {})
                     net   = result.summary.get("Net Rental profit",   {})
+                    # RR4: amounts are personal financial data -- presence only.
                     logger.info(
-                        "RENT CHECK: gross_yearly=%s net_yearly=%s "
-                        "(expenses=%s should reduce net)",
-                        gross.get("yearly"), net.get("yearly"),
-                        config.rental_expenses
+                        "RENT CHECK: gross_yearly read=%s net_yearly read=%s "
+                        "(expenses given, should reduce net)",
+                        bool(gross.get("yearly")), bool(net.get("yearly")),
                     )
 
                 # ── screenshot after real values confirmed ─────────────────────
                 if screenshot:
                     import time as _time
-                    _ts = _time.strftime("%Y%m%d_%H%M%S")
-                    _ss_name = f"taxman_{_ts}.png"
+                    _ss_name = evidence_name("taxman", ".png")
 
                     try:
                         # 1. Try selector-based dismissal first
@@ -320,8 +333,8 @@ class ListenToTaxmanScraper:
                     )
 
                 logger.info(
-                    "Scraped %d payslip rows for salary=%s %s",
-                    len(rows), config.salary, config.salary_period,
+                    "Scraped %d payslip rows (salary period %s)",  # RR4: never the salary
+                    len(rows), config.salary_period,
                 )
                 break  # success
 
@@ -478,7 +491,9 @@ class ListenToTaxmanScraper:
           time                  → salary period dropdown
         """
         f = self._active_frame
-        logger.info("FILL_FORM CONFIG: rental_income=%s rental_expenses=%s", cfg.rental_income, cfg.rental_expenses)
+        # RR4: amounts are personal financial data -- whether each was given only.
+        logger.info("FILL_FORM CONFIG: rental_income given=%s rental_expenses given=%s",
+                    bool(cfg.rental_income), bool(cfg.rental_expenses))
         logger.debug("Filling form with: %s", cfg)
 
         # 1. Tax year
@@ -588,8 +603,8 @@ class ListenToTaxmanScraper:
                 # Verify the value was set
                 actual = f.input_value('#rent_expenses')
                 logger.info(
-                    "rent_expenses filled: expected=%s actual=%s",
-                    cfg.rental_expenses, actual
+                    "rent_expenses filled: field has a value=%s",  # RR4: never the amount
+                    bool(actual)
                 )
 
             except Exception as e:
@@ -627,7 +642,7 @@ class ListenToTaxmanScraper:
                 try:
                     actual = f.input_value('#rent_expenses')
                     logger.info(
-                        "rent_expenses force-set: actual=%s", actual
+                        "rent_expenses force-set: field has a value=%s", bool(actual)  # RR4
                     )
                 except Exception:
                     pass
@@ -876,7 +891,7 @@ class ListenToTaxmanScraper:
                     return
             except Exception:
                 pass
-        logger.warning("Could not fill '%s' — no selector matched", value)
+        logger.warning("Could not fill %s — no selector matched", selectors[0] if selectors else "a field")  # RR4: never the value
 
     def _fill_and_trigger(self, frame, selectors: list, value: str) -> None:
         """Fill a field and dispatch input/change/blur events to trigger dynamic behavior."""
@@ -1091,14 +1106,33 @@ class ListenToTaxmanScraper:
                 f"submission."
             )
 
+    #: Batch 3 (§C.15.9, 3a-6(i)): rows a complete payslip must have. National
+    #: Insurance is not required when the caller asked for no NI.
+    REQUIRED_ROWS = ("Total Tax Due", "National Insurance", "Net Wage")
+
+    @staticmethod
+    def _verify_required_rows(cfg: ScrapeConfig, summary: dict) -> None:
+        """Raise ValueError (retried by `scrape()`'s loop, like the Gross Pay
+        check) when a required payslip row is missing. Labels are matched
+        case-insensitively, by containment, as printed in the table's first
+        column. Pure: no page access."""
+        labels = [str(k).lower() for k in summary]
+        required = [r for r in ListenToTaxmanScraper.REQUIRED_ROWS
+                    if not (r == "National Insurance" and cfg.no_ni)]
+        missing = [r for r in required if not any(r.lower() in lbl for lbl in labels)]
+        if missing:
+            raise ValueError(
+                f"Payslip is missing the {', '.join(missing)} row(s); "
+                f"page structure may have changed."
+            )
+
     # ── screenshot ────────────────────────────────────────────────────────────
     def _take_screenshot(self, salary: int | str) -> str:
         """
         Capture the full page and upload to S3.
         Returns the public screenshot URL.
         """
-        ts   = datetime.now().strftime("%Y%m%d_%H%M%S")
-        name = f"taxman_{salary}_{ts}.png"
+        name = evidence_name(f"taxman_{salary}", ".png")
         screenshot_bytes = self._page.screenshot(full_page=True)
         screenshot_url = upload_screenshot_to_s3_sync(screenshot_bytes, name)
         logger.info("Screenshot uploaded to S3 → %s", screenshot_url)
@@ -1106,8 +1140,11 @@ class ListenToTaxmanScraper:
 
     # ── JSON ──────────────────────────────────────────────────────────────────
     def _save_json(self, result: TaxResult, salary: int | str) -> Path:
-        """Save payroll (payslip) data to output/taxman_<salary>.json."""
-        path = self.output_dir / f"taxman_{salary}.json"
+        """Save payroll (payslip) data to output/taxman_<salary>_<stamp>.json.
+
+        The unique stamp (Q28) stops two jobs with the same salary from
+        overwriting each other's file. The file is not returned to callers."""
+        path = self.output_dir / evidence_name(f"taxman_{salary}", ".json")
         payload = {"payslip": result.payslip}
         path.write_text(
             json.dumps(payload, indent=2, ensure_ascii=False),
@@ -1118,13 +1155,28 @@ class ListenToTaxmanScraper:
 
     # ── lifecycle ─────────────────────────────────────────────────────────────
     def close(self) -> None:
-        """Shut down the browser and Playwright instance cleanly."""
-        try:
-            self._browser.close()
-            self._pw.stop()
+        """Shut down the browser and Playwright instance cleanly.
+
+        Closes whatever is open, in reverse order. A failure to close the
+        browser is logged and Playwright is still stopped; close errors are
+        never raised over the caller's own error."""
+        browser, pw = getattr(self, "_browser", None), getattr(self, "_pw", None)
+        self._browser = self._pw = None
+        ok = True
+        if browser is not None:
+            try:
+                browser.close()
+            except Exception as exc:
+                ok = False
+                logger.warning("Error during close: %s", exc)
+        if pw is not None:
+            try:
+                pw.stop()
+            except Exception as exc:
+                ok = False
+                logger.warning("Error during close: %s", exc)
+        if ok and browser is not None:
             logger.info("Browser closed.")
-        except Exception as exc:
-            logger.warning("Error during close: %s", exc)
 
     def __enter__(self) -> "ListenToTaxmanScraper":
         return self

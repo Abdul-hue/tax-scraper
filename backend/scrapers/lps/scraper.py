@@ -5,11 +5,16 @@ from datetime import datetime, timezone
 from playwright.sync_api import sync_playwright
 from .models import LpsQuery, LpsResult, LpsProperty, LpsPropertyDetail
 from ..common.browser import get_browser_args
+from ..common.naming import evidence_name
+from ..common.cleanup import close_quietly_on_error
 from app.core.s3 import upload_screenshot_to_s3_sync
 
 logger = logging.getLogger(__name__)
 
 BASE_URL = "https://valuationservices.finance-ni.gov.uk"
+
+# Batch 3 (§C.15.9, 3a-7a).
+MSG_NO_PROPERTIES = "No properties found for this search"
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122.0.0.0 Safari/537.36",
@@ -41,6 +46,7 @@ class LpsScraper:
         )
         try:
             all_properties = []
+            last_page_len = 0
 
             for page in range(1, query.max_pages + 1):
                 if query.search_type == "postcode":
@@ -81,9 +87,13 @@ class LpsScraper:
                     ))
 
                 result.pages_scraped = page
+                last_page_len = len(data)
 
                 if len(data) < 10:  # last page has fewer than 10 results
                     break
+
+            # Stopped at max_pages on a full page: more results may exist.
+            result.truncated = bool(result.pages_scraped == query.max_pages and last_page_len >= 10)
 
             result.properties = all_properties
             result.total_found = len(all_properties)
@@ -98,10 +108,18 @@ class LpsScraper:
                     details.append(LpsPropertyDetail(property_id=prop.property_id, error=str(e)))
             result.property_details = details
 
+            # Batch 3 (§C.15.9, 3a-7a/c, Q32-3): an empty search and unread
+            # details are errors; every property read is kept.
+            if not all_properties:
+                result.error = MSG_NO_PROPERTIES
+            else:
+                failed = sum(1 for d in details if d.error)
+                if failed:
+                    result.error = f"Details could not be read for {failed} of {len(details)} properties"
+
             # Screenshot capture using Playwright
             import time as _time
-            _ts = _time.strftime("%Y%m%d_%H%M%S")
-            _ss_name = f"lps_{_ts}.png"
+            _ss_name = evidence_name("lps", ".png")
 
             try:
                 with sync_playwright() as p:
@@ -109,19 +127,23 @@ class LpsScraper:
                         headless=self.headless,
                         args=get_browser_args()
                     )
-                    context = browser.new_context(viewport={"width": 1280, "height": 1024})
-                    page = context.new_page()
-                    
-                    # Navigate to the search page or last results page if possible
-                    # Since LPS is a multi-step search, we'll just capture the search root
-                    # as a fallback if the specific result URL isn't easily reachable via GET
-                    search_url = f"{BASE_URL}/Property/Search"
-                    page.goto(search_url, wait_until="networkidle", timeout=30000)
+                    # The browser is closed whatever fails below (Stage 11f);
+                    # before, a failure skipped browser.close().
+                    try:
+                        context = browser.new_context(viewport={"width": 1280, "height": 1024})
+                        page = context.new_page()
 
-                    screenshot_bytes = page.screenshot(full_page=True)
-                    result.screenshot_url = upload_screenshot_to_s3_sync(screenshot_bytes, _ss_name)
-                    logger.info("Screenshot uploaded to S3: %s", result.screenshot_url)
-                    browser.close()
+                        # Navigate to the search page or last results page if possible
+                        # Since LPS is a multi-step search, we'll just capture the search root
+                        # as a fallback if the specific result URL isn't easily reachable via GET
+                        search_url = f"{BASE_URL}/Property/Search"
+                        page.goto(search_url, wait_until="networkidle", timeout=30000)
+
+                        screenshot_bytes = page.screenshot(full_page=True)
+                        result.screenshot_url = upload_screenshot_to_s3_sync(screenshot_bytes, _ss_name)
+                        logger.info("Screenshot uploaded to S3: %s", result.screenshot_url)
+                    finally:
+                        close_quietly_on_error(browser, "browser", logger)
             except Exception as e:
                 logger.warning(f"Failed to capture screenshot: {e}")
                 result.screenshot_url = None

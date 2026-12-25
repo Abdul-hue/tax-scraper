@@ -51,6 +51,9 @@ class LpsResult:
     pages_scraped: int = 0
     screenshot_url: Optional[str] = None
     error: str = ""
+    # Batch 3 (§C.15.9, 3a-7b): True when the last page read was full at
+    # max_pages, so more results may exist. Not an error (as EIIR's flag).
+    truncated: bool = False
 
     @property
     def success(self):
@@ -62,6 +65,7 @@ class LpsResult:
             "search_type": self.search_type,
             "total_found": self.total_found,
             "pages_scraped": self.pages_scraped,
+            "truncated": self.truncated,
             "properties": [
                 {
                     "property_id": p.property_id,

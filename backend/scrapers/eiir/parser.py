@@ -22,6 +22,19 @@ DOB_PATTERNS = [
 ]
 
 
+def parse_html(html: str) -> BeautifulSoup:
+    """Parse a results page once, so the helpers below can share the tree
+    (Phase 5, 16a). Safe because none of them modifies it: they only select,
+    find and read text and attributes."""
+    return BeautifulSoup(html, "html.parser")
+
+
+def _soup(html) -> BeautifulSoup:
+    """`html` as a tree: the shared one from parse_html(), or parsed now
+    (callers and tests that pass the page text keep working unchanged)."""
+    return html if isinstance(html, BeautifulSoup) else BeautifulSoup(html, "html.parser")
+
+
 def normalise_dob(raw: str) -> Optional[str]:
     """
     Normalise a DOB string to ISO 'YYYY-MM-DD'. Returns None if no recognised
@@ -57,7 +70,7 @@ def is_iva(insolvency_type: str) -> bool:
     return any(k in t for k in IVA_KEYWORDS)
 
 
-def parse_results(html: str) -> list[EiirRecord]:
+def parse_results(html: "str | BeautifulSoup") -> list[EiirRecord]:
     """
     Parse the EIIR search-results page into EiirRecord rows.
 
@@ -66,7 +79,7 @@ def parse_results(html: str) -> list[EiirRecord]:
     found we fall back to scanning for result links so layout tweaks on the
     live site don't silently break the scraper.
     """
-    soup = BeautifulSoup(html, "html.parser")
+    soup = _soup(html)
     records: list[EiirRecord] = []
 
     table = soup.select_one("table.govuk-table") or soup.select_one("table")
@@ -123,7 +136,7 @@ def parse_results(html: str) -> list[EiirRecord]:
     return records
 
 
-def parse_next_page_url(html: str) -> Optional[str]:
+def parse_next_page_url(html: "str | BeautifulSoup") -> Optional[str]:
     """
     Absolute URL of the next results page, or None on the last (or only) page.
 
@@ -131,13 +144,13 @@ def parse_next_page_url(html: str) -> Optional[str]:
     "Next" link is `<div class="govuk-pagination__next"><a href=
     "/eiir/search-results/<term>/2/" rel="next">` (live, Dec 2026).
     """
-    soup = BeautifulSoup(html, "html.parser")
+    soup = _soup(html)
     link = (soup.select_one(".govuk-pagination__next a[href]")
             or soup.select_one("nav.govuk-pagination a[rel~=next][href]"))
     return urljoin(BASE_URL, link["href"]) if link else None
 
 
-def is_results_page(html: str) -> bool:
+def is_results_page(html: "str | BeautifulSoup") -> bool:
     """
     True when `html` is the register's own results page — with results, or
     its genuine "We didn't find any results for 'X'" answer.
@@ -148,7 +161,7 @@ def is_results_page(html: str) -> bool:
     of the results. It holds no table and no message, so parse_results() gave
     zero records and the verdict read "not_on_register" — a false clear.
     """
-    soup = BeautifulSoup(html, "html.parser")
+    soup = _soup(html)
     if soup.select_one("table.govuk-table"):
         return True
     text = soup.get_text(" ", strip=True)
@@ -156,10 +169,10 @@ def is_results_page(html: str) -> bool:
                           r"|did not find (any )?results", text, re.IGNORECASE))
 
 
-def parse_total_records(html: str) -> Optional[int]:
+def parse_total_records(html: "str | BeautifulSoup") -> Optional[int]:
     """The register's own count — "Your search returned 148 records." — or
     None when the page doesn't say (zero results, layout change)."""
-    m = re.search(r"returned\s+([\d,]+)\s+records?", BeautifulSoup(html, "html.parser").get_text(" "),
+    m = re.search(r"returned\s+([\d,]+)\s+records?", _soup(html).get_text(" "),
                   re.IGNORECASE)
     return int(m.group(1).replace(",", "")) if m else None
 

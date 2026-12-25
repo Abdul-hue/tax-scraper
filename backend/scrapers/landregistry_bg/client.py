@@ -5,10 +5,12 @@ Services: Enquiry by Property Description v2.0 (address -> title numbers),
 Official Copy Title Known v2.1 (title number -> register / title plan PDFs), and their polls.
 """
 import base64
+import errno
 import io
 import logging
 import zipfile
 import re
+import socket
 import ssl
 import urllib.error
 import urllib.request
@@ -56,7 +58,36 @@ class BGTransportError(BGError):
     order: HMLR may have received the request and charged for it even though we
     never saw the reply. Callers treat it as "outcome unknown" and collect the
     reply by MessageID instead of ordering again.
+
+    `may_have_arrived` (batch 3, F8) is False only when the request certainly
+    never left this server: the connection was refused, the host name did not
+    resolve, the network or host was unreachable, or the server's certificate
+    was rejected. Anything else (a timeout, a reset, an empty HTTP error, a
+    lost reply) may have reached HMLR, so it stays True -- the safe default.
     """
+
+    def __init__(self, message: str, *, may_have_arrived: bool = True):
+        super().__init__(message)
+        self.may_have_arrived = may_have_arrived
+
+
+class BGMalformedResponse(BGError):
+    """An answer that is not a readable Business Gateway response: not XML, no
+    SOAP Body, or no GatewayResponse (batch 3, F9). Unlike a SOAP fault, which
+    is HMLR refusing the request, it says nothing about whether the request was
+    processed -- e.g. a proxy's HTML error page."""
+
+
+#: Errors that can only happen while a connection is being made, before any
+#: request byte is sent (F8). Everything else counts as "may have arrived".
+_NEVER_SENT_ERRNOS = {errno.ECONNREFUSED, errno.ENETUNREACH, errno.EHOSTUNREACH}
+
+
+def _never_sent(reason) -> bool:
+    if isinstance(reason, (ConnectionRefusedError, socket.gaierror, ssl.SSLCertVerificationError)):
+        return True
+    return isinstance(reason, OSError) and not isinstance(reason, TimeoutError) \
+        and getattr(reason, "errno", None) in _NEVER_SENT_ERRNOS
 
 
 def new_message_id() -> str:
@@ -127,7 +158,10 @@ class BusinessGatewayClient:
             if not raw:
                 raise BGTransportError(f"HTTP {e.code} from {url}") from e
         except urllib.error.URLError as e:
-            raise BGTransportError(f"Could not reach {url}: {e.reason}") from e
+            # urllib raises URLError both for a failed connection and for an error
+            # while sending; only the connection-only errors are "never sent".
+            raise BGTransportError(f"Could not reach {url}: {e.reason}",
+                                   may_have_arrived=not _never_sent(e.reason)) from e
         except (TimeoutError, OSError) as e:
             # A read that times out AFTER the connection opened raises
             # socket.timeout (TimeoutError), not URLError -- it used to escape as
@@ -137,14 +171,14 @@ class BusinessGatewayClient:
         try:
             root = ET.fromstring(raw)
         except ET.ParseError as e:
-            raise BGError(f"Non-XML response from {url}: {raw[:300]!r}") from e
+            raise BGMalformedResponse(f"Non-XML response from {url}: {raw[:300]!r}") from e
 
         fault = _first(root, "Fault")
         if fault is not None:
             raise BGError(f"SOAP fault {_text(fault, 'faultcode')}: {_text(fault, 'faultstring')}")
         body = _first(root, "Body")
         if body is None:
-            raise BGError(f"No SOAP Body in response from {url}")
+            raise BGMalformedResponse(f"No SOAP Body in response from {url}")
         return body
 
     # ── Enquiry by Property Description v2.0 ─────────────────────────────
@@ -253,7 +287,7 @@ class BusinessGatewayClient:
     def _base_response(body: ET.Element, message_id: str) -> tuple:
         gw = _first(body, "GatewayResponse")
         if gw is None:
-            raise BGError("Response has no GatewayResponse element")
+            raise BGMalformedResponse("Response has no GatewayResponse element")
         type_code = _text(gw, "TypeCode")
         result = {
             "message_id": message_id,

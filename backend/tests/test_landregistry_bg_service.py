@@ -186,8 +186,17 @@ class OrderTests(unittest.TestCase):
         self.assertIn("Title closed", res["error"])
 
     # ── transport: the charged step is told apart from the free one ─────
-    def test_no_answer_to_the_ORDER_is_transport_at_oc1(self):
+    def test_no_answer_to_the_ORDER_is_an_unknown_outcome(self):
+        # Batch 3, F8 (approved 2026-12-24): the order may have reached HMLR, so
+        # stage "unknown" -- CAT holds the order and never re-polls into "failed".
         client = FakeClient(epd=epd_success(_title()), oc1=BGTransportError("timed out"))
+        res = self.order(client, house="99", postcode="TQ56 4HY", message_id="CAT1")
+        self.assertEqual(("transport", "unknown"), (res["code"], res["stage"]))
+        self.assertEqual("CAT1-OC1", res["message_ids"]["oc1"])
+
+    def test_an_ORDER_request_that_never_left_is_transport_at_oc1(self):
+        client = FakeClient(epd=epd_success(_title()),
+                            oc1=BGTransportError("refused", may_have_arrived=False))
         res = self.order(client, house="99", postcode="TQ56 4HY", message_id="CAT1")
         self.assertEqual(("transport", "oc1"), (res["code"], res["stage"]))
         self.assertEqual("CAT1-OC1", res["message_ids"]["oc1"])
@@ -239,10 +248,16 @@ class OrderTests(unittest.TestCase):
         self.assertEqual("in_progress", seen["during"])
         self.assertEqual("ok", service.stored_result("CAT9P0run")["code"])
 
-    def test_an_unknown_or_malformed_id_is_not_found(self):
-        for message_id in ("never-seen", "../../etc/passwd", ""):
+    def test_a_malformed_id_is_not_found(self):
+        for message_id in ("../../etc/passwd", ""):
             with self.subTest(message_id=message_id):
                 self.assertEqual("not_found", service.stored_result(message_id)["code"])
+
+    def test_a_valid_id_with_no_record_is_an_unknown_outcome(self):
+        # Batch 3, F10: no record never proves that nothing was ordered.
+        got = service.stored_result("never-seen")
+        self.assertEqual(("transport", "unknown"), (got["code"], got["stage"]))
+        self.assertEqual(service.MSG_NO_RECORD, got["error"])
 
     def test_fields_are_cut_to_the_schema_limits(self):
         client = FakeClient(epd=epd_success())
@@ -283,7 +298,14 @@ class PollTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def queued(self, base):
+        """The record order() keeps for a queued search (batch 3, F10: an EPD
+        poll with no record at all is refused)."""
+        service._store_result(base, {**service._empty_result("430142"), "code": "pending",
+                                     "stage": "epd"})
+
     def test_a_queued_search_completes_into_THIS_orders_oc1_id_and_is_stored(self):
+        self.queued("CAT5P0abc")
         client = FakeClient(epd=epd_success(_title()), oc1=oc1_success())
         res = service.poll("epd", "CAT5P0abc-EPD", "430142", client=client)
         self.assertEqual("ok", res["code"])
@@ -291,6 +313,7 @@ class PollTests(unittest.TestCase):
         self.assertEqual("ok", service.stored_result("CAT5P0abc")["code"])
 
     def test_polling_the_same_search_AGAIN_never_orders_twice(self):
+        self.queued("CAT5P0twice")
         client = FakeClient(epd=epd_success(_title()), oc1=oc1_success())
         service.poll("epd", "CAT5P0twice-EPD", "430142", client=client)
         again = service.poll("epd", "CAT5P0twice-EPD", "430142", client=client)

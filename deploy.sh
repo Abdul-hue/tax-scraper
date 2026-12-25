@@ -1,8 +1,29 @@
 #!/bin/bash
 
+# =============================================================================
+# OBSOLETE AND UNSAFE -- DO NOT RUN, COPY OR RESTORE (RR7, 2026-12-25)
+#
+# This is NOT the deployment process. Deployment is manual: see README.md,
+# section "Production" (git pull, then `sudo docker compose up -d --build` in
+# the deploy folder on the server, by the maintainer, with approval).
+#
+# Kept only as a record. What made it unsafe:
+#   - it deleted the server's deploy folder (rm -rf ~/production-scraper) and
+#     rebuilt from a fresh clone in a folder layout the server no longer uses;
+#   - it copied the sudo password to /tmp on the server, in a file;
+#   - it turned off SSH host-key checking (StrictHostKeyChecking=no);
+#   - it added the SSH user to the docker group and pruned Docker images.
+#
+# The two lines below stop it before anything runs. Do not remove them; do
+# not use the steps further down as instructions. (Each guard line ends in a
+# comment so a Windows CRLF checkout still stops here.)
+# =============================================================================
+echo "deploy.sh is obsolete and unsafe and does nothing. Deployment is manual: see README.md (Production)." >&2 # RR7
+exit 1 # RR7: everything below is a historical record and never runs
+
 # ─────────────────────────────────────────────────────────────────────────────
-# Scraper Tool — Deployment Script (Remote Build Strategy)
-# Usage: ./deploy.sh [staging|production]
+# Scraper Tool — former deployment script (Remote Build Strategy). OBSOLETE.
+# Former usage (do not run): ./deploy.sh [staging|production]
 #
 # Requires .env.deploy (in this dir, parent dir, or backend/) with:
 #   SSH_HOST, SSH_USER, SSH_KEY_PATH, SSH_PASSWORD

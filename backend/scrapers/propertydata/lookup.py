@@ -89,12 +89,15 @@ def value_property(address: str = "", postcode: str = "", uprn: str = "",
             for c in (e.payload.get("candidates") or []) if isinstance(c, dict)
         ]
         # PropertyData charges 1 credit for 404 answers (no data / ambiguous), nothing for other errors
-        logger.info("PropertyData /property failed for %r: %s %s (credits: %d)",
-                    query or uprn, e.code, e.message[:200], 1 if e.http_status == 404 else 0)
+        # RR4: never the address, postcode or UPRN.
+        logger.info("PropertyData /property failed (%s): %s %s (credits: %d)",
+                    "uprn" if uprn and not query else "address", e.code, e.message[:200],
+                    1 if e.http_status == 404 else 0)
         return result
 
-    logger.info("PropertyData /property for %r: credits %s",
-                query or uprn, 0 if body.get("_cached") else body.get("api_calls_cost", 20))
+    logger.info("PropertyData /property (%s): credits %s",  # RR4: never the address
+                "uprn" if uprn and not query else "address",
+                0 if body.get("_cached") else body.get("api_calls_cost", 20))
     _fill(result, body)
     if result.error_code == "no_estimate" and result.postcode:
         result.nearby_sales = nearby_sales(client, result.postcode, _sold_type(body.get("data") or {}))
@@ -130,8 +133,8 @@ def nearby_sales(client: PropertyDataClient, postcode: str, property_type: str =
     try:
         body = client.get("sold-prices", params)
     except PropertyDataError as e:
-        logger.info("PropertyData /sold-prices failed for %s (%s): %s %s",
-                    postcode, property_type or "all", e.code, e.message[:200])
+        logger.info("PropertyData /sold-prices failed (%s): %s %s",  # RR4: never the postcode
+                    property_type or "all", e.code, e.message[:200])
         return None
 
     data = body.get("data") or {}

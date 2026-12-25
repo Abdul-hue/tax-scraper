@@ -6,26 +6,51 @@ import logging
 import time
 from typing import Union
 
+from ..common.atomic import atomic_write_json
+
 logger = logging.getLogger(__name__)
+
+#: A read that finds a partial or locked file is tried this many more times,
+#: TORN_READ_DELAY_S apart, before the file counts as unreadable (guide 11b).
+TORN_READ_RETRIES = 2
+TORN_READ_DELAY_S = 0.2
 
 
 def save_session(context, path: Union[str, Path]) -> None:
     """Serialize the full browser storage state (cookies + localStorage) to a
     JSON file.  This is more reliable than saving cookies alone because it
     preserves auth tokens that live in localStorage / sessionStorage.
+
+    Written atomically (temporary file, then replace; guide 11b): a reader in
+    the other worker sees the old file or the new one, never a partial one.
     """
     p = Path(path)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         state = context.storage_state()     # returns dict with cookies + origins
         state["_saved_at"] = time.time()    # timestamp for diagnostic logging only
-        with p.open("w", encoding="utf-8") as fh:
-            json.dump(state, fh, ensure_ascii=False, indent=2)
+        atomic_write_json(p, state, ensure_ascii=False, indent=2)
         logger.info("Saved storage state to %s (%.0f cookies)", p, len(state.get("cookies", [])))
     except (FileNotFoundError, PermissionError) as exc:
         logger.warning("Could not save session file %s: %s", p, exc)
     except Exception:
         logger.exception("Unexpected error saving session to %s", p)
+
+
+def _read_state_file(p: Path):
+    """The parsed session file. A partial file (a writer that does not write
+    atomically, e.g. an older build) or one locked for a moment by a replace
+    (Windows) is re-read before giving up, so a torn read does not start a
+    full login and another OTP email (guide 11b). The last error is raised."""
+    for attempt in range(TORN_READ_RETRIES + 1):
+        try:
+            with p.open("r", encoding="utf-8") as fh:
+                return json.load(fh)
+        except (json.JSONDecodeError, PermissionError):
+            if attempt >= TORN_READ_RETRIES:
+                raise
+            logger.info("Session file %s could not be read whole; reading it again", p)
+            time.sleep(TORN_READ_DELAY_S)
 
 
 def load_session(context, path: Union[str, Path]) -> bool:
@@ -45,8 +70,7 @@ def load_session(context, path: Union[str, Path]) -> bool:
             logger.info("No session file found at %s", p)
             return False
 
-        with p.open("r", encoding="utf-8") as fh:
-            state = json.load(fh)
+        state = _read_state_file(p)
 
         # Handle backward compatibility: if the file was saved by the old
         # cookies-only system, state will be a list, not a dict.

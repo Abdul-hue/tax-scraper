@@ -10,6 +10,9 @@ from bs4 import BeautifulSoup
 
 from .models import CouncilTaxQuery, CouncilTaxResult, PropertyRecord
 from ..common.browser import get_browser_args
+from ..common.naming import evidence_name
+from ..common.cleanup import close_quietly_on_error
+from ..common.debug_artifacts import debug_artifacts_enabled
 from app.core.s3 import upload_screenshot_to_s3_sync
 
 logger = logging.getLogger(__name__)
@@ -53,13 +56,13 @@ class CouncilTaxScraper:
 
     def lookup(self, postcode: str) -> CouncilTaxResult:
         """Entry point for the council tax scraper."""
-        logger.info(f"Looking up council tax for postcode: {postcode}")
+        logger.info("Looking up council tax for a postcode")  # RR4: never the postcode
         
         try:
             # Use Playwright to handle JS-rendered pages
             html, screenshot_url = self._fetch_council_tax_html(postcode, headless=True)
 
-            from .parser import parse_properties, parse_error_message
+            from .parser import parse_properties, parse_error_message, incomplete_rows_message
             properties = parse_properties(html, postcode)
 
             if not properties:
@@ -78,7 +81,7 @@ class CouncilTaxScraper:
                 scraped_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 properties=properties,
                 screenshot_url=screenshot_url,
-                error=None,
+                error=incomplete_rows_message(properties),
             )
 
         except Exception as e:
@@ -99,14 +102,20 @@ class CouncilTaxScraper:
                 headless=headless,
                 args=get_browser_args()
             )
-            context = browser.new_context(
-                user_agent=(
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/122.0.0.0 Safari/537.36"
+            # A failure opening the context or page closes the browser and
+            # raises the same error as before (Stage 11f).
+            try:
+                context = browser.new_context(
+                    user_agent=(
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        "Chrome/122.0.0.0 Safari/537.36"
+                    )
                 )
-            )
-            page = context.new_page()
+                page = context.new_page()
+            except BaseException:
+                close_quietly_on_error(browser, "browser", logger)
+                raise
 
             try:
                 # Step 1: Navigate to the search page with retry and longer timeout
@@ -150,7 +159,7 @@ class CouncilTaxScraper:
                     logger.debug(f"Cookie consent dismissal skipped or failed: {e}")
 
                 # Step 2: Fill postcode input
-                logger.info(f"Filling postcode: {postcode}")
+                logger.info("Filling postcode")  # RR4: never the postcode
                 page.fill("input[name='postcode']", postcode)
                 time.sleep(0.5)
 
@@ -182,17 +191,17 @@ class CouncilTaxScraper:
 
                 html = page.content()
 
-                # Save debug HTML
-                os.makedirs("debug", exist_ok=True)
-                with open("debug/counciltax_last.html", "w", encoding="utf-8") as f:
-                    f.write(html)
+                # Save debug HTML (SCRAPER_DEBUG_ARTIFACTS, default on)
+                if debug_artifacts_enabled():
+                    os.makedirs("debug", exist_ok=True)
+                    with open("debug/counciltax_last.html", "w", encoding="utf-8") as f:
+                        f.write(html)
 
-                logger.info(f"Saved results HTML to debug/counciltax_last.html")
+                    logger.info(f"Saved results HTML to debug/counciltax_last.html")
                 
                 # Screenshot capture
                 import time as _time
-                _ts = _time.strftime("%Y%m%d_%H%M%S")
-                _ss_name = f"counciltax_{_ts}.png"
+                _ss_name = evidence_name("counciltax", ".png")
 
                 screenshot_url = None
                 try:
@@ -205,17 +214,18 @@ class CouncilTaxScraper:
                 return html, screenshot_url
 
             except Exception as e:
-                # Save whatever we have for debugging
-                try:
-                    html = page.content()
-                    os.makedirs("debug", exist_ok=True)
-                    with open("debug/counciltax_last.html", "w", encoding="utf-8") as f:
-                        f.write(html)
-                except Exception:
-                    pass
+                # Save whatever we have for debugging (SCRAPER_DEBUG_ARTIFACTS, default on)
+                if debug_artifacts_enabled():
+                    try:
+                        html = page.content()
+                        os.makedirs("debug", exist_ok=True)
+                        with open("debug/counciltax_last.html", "w", encoding="utf-8") as f:
+                            f.write(html)
+                    except Exception:
+                        pass
                 raise RuntimeError(f"Council tax fetch failed: {e}") from e
 
             finally:
-                browser.close()
+                close_quietly_on_error(browser, "browser", logger)
 
 

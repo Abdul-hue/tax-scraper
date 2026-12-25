@@ -22,7 +22,7 @@ from scrapers.landregistry_bg.client import BusinessGatewayClient  # noqa: E402
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
 client = BusinessGatewayClient()
-print(f"env={client.cfg.env} base={client.cfg.base_url} user={client.cfg.username}")
+print(f"env={client.cfg.env} base={client.cfg.base_url}")
 result = client.enquiry_by_property_description(
     customer_reference="TIG-BGTEST-1A",
     building_number="99",

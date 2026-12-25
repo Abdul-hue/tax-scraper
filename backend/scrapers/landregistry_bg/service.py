@@ -17,15 +17,28 @@ methods alike) plus Business Gateway extras:
   wrong_document   a register was ordered but the reply held none (e.g. only the title
                    plan). The order may have been charged; nothing is offered as the register
   invalid          the input cannot be sent (bad postcode, title number, message id)
-  transport        no answer from HMLR. If `stage` is "oc1" the ORDER may have been
-                   placed and charged: collect it by `message_ids["oc1"]`, never re-order
-  fault            HMLR answered with a SOAP fault
+  transport        no answer from HMLR. `stage` "epd": the free address search; nothing
+                   was ordered. `stage` "oc1": the order request certainly never reached
+                   HMLR (connection refused, host not found, certificate rejected), or a
+                   COLLECT of a queued order got no answer -- collect it by
+                   `message_ids["oc1"]` before ordering again. `stage` "unknown": the
+                   order may have been placed and charged but its outcome could not be
+                   confirmed here (no reply after it may have arrived, a reply that is not
+                   a Business Gateway response or could not be read or saved, an unknown
+                   response type, an unexpected error): check the HMLR portal; never
+                   re-order on this answer (batch 3: 3b-S, 3b-3, F8, F9)
+  fault            HMLR answered with a SOAP fault (or, before any order was sent, with
+                   something that is not a Business Gateway response)
   config           certificates / credentials missing on this server
   unexpected       a response type this code does not know
+  unreachable      set by app/scrapers/service.py, not here: the server was too busy to
+                   start the request (capacity control). Nothing was sent to HMLR and
+                   nothing was bought or stored; `stage` is "". Safe to send again
 
 `stage` is the step the outcome belongs to: "epd" (address search, Enquiry by Property
 Description) or "oc1" (the official copy order, the step that is charged).
 """
+import contextlib
 import io
 import logging
 import os
@@ -35,10 +48,14 @@ from typing import Optional
 
 from scrapers.landregistry_bg.client import (
     BGError,
+    BGMalformedResponse,
     BGTransportError,
     BusinessGatewayClient,
     normalise_postcode,
 )
+from scrapers.common.naming import evidence_name, unique_stamp
+from scrapers.common import locks
+from scrapers.common.atomic import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +69,31 @@ MESSAGE_ID_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9-]*")
 MAX_BUILDING_NUMBER, MAX_BUILDING_NAME, MAX_STREET, MAX_CITY = 5, 50, 80, 35
 # A caller's message id gets "-EPD" / "-OC1" appended; MessageID is 5-50 characters.
 MAX_BASE_MESSAGE_ID = 46
+
+# Batch 3 (guide §C.15.9, 3b-S / 3b-3). ⚠️ Once the official-copy order may have
+# reached HMLR (stage "oc1", or a collect of an OC1 order), an outcome this code
+# cannot confirm is `transport` with stage "unknown" -- NEVER `config` or
+# `unexpected`, which CAT reads as "nothing was bought" and answers with "Order
+# again". On "unknown" CAT holds its Order button and, on "Check for reply",
+# shows the stored result as it is: it does not poll HMLR or mark the order
+# failed. The order stays unknown until someone checks the HMLR portal.
+STAGE_UNKNOWN = "unknown"
+MSG_OUTCOME_UNKNOWN = ("The official copy order may have been placed and charged, but its outcome "
+                       "could not be confirmed ({detail}). Check the HMLR portal before ordering again.")
+MSG_UNEXPECTED_BEFORE_ORDER = ("Business Gateway request failed unexpectedly before any order was "
+                               "placed; see the server log")
+# Batch 3 (3b-2): the order succeeded (`ok`); only the requested plan is missing.
+MSG_TITLE_PLAN_MISSING = ("The title plan was ordered but HM Land Registry did not return it; the "
+                          "register is complete. Check the HMLR portal before ordering the plan again.")
+MSG_TITLE_PLAN_ONLY_MISSING = ("The title plan was ordered but HM Land Registry did not return it. "
+                               "Check the HMLR portal before ordering the plan again.")
+# Batch 3, F10 (the user's rule): the absence of an order record is never proof
+# that the order was not purchased. A valid message id with no readable stored
+# result is `transport` / stage "unknown", never `not_found`.
+MSG_NO_RECORD = ("This server has no record of an order with this message id. That does not prove "
+                 "nothing was ordered: check the HMLR portal before ordering again.")
+MSG_STORED_UNREADABLE = ("The stored result for this order could not be read. The order may have been "
+                         "placed and charged: check the HMLR portal before ordering again.")
 
 
 class InvalidInput(ValueError):
@@ -76,6 +118,26 @@ def _empty_result(customer_reference: str, env: str = "") -> dict:
 def _fail(res: dict, code: str, error: str) -> dict:
     res["code"], res["error"] = code, error
     return res
+
+
+def _outcome_unknown(res: dict, detail: str) -> dict:
+    """The order may have been placed and charged; its outcome is not known (3b-S)."""
+    res["stage"] = STAGE_UNKNOWN
+    return _fail(res, "transport", MSG_OUTCOME_UNKNOWN.format(detail=detail))
+
+
+def is_outcome_unknown(res: dict) -> bool:
+    """A stored or returned result that says an order may exist but its outcome is unknown."""
+    return res.get("code") == "transport" and res.get("stage") == STAGE_UNKNOWN
+
+
+def _unexpected_failure(res: dict, exc: Exception, order_may_exist: bool) -> dict:
+    """The safe result for an exception no other clause handles (3b-3). The
+    exception's text is not returned (it may name server paths); the server log
+    has the traceback."""
+    if order_may_exist:
+        return _outcome_unknown(res, f"{type(exc).__name__}; see the server log")
+    return _fail(res, "unexpected", MSG_UNEXPECTED_BEFORE_ORDER)
 
 
 def _message_ids(base: str) -> dict:
@@ -179,7 +241,7 @@ def _render_preview(pdf_path: str, title_number: str) -> Optional[str]:
         logger.warning("Could not render preview for %s: %s", pdf_path, e)
         return None
 
-    name = f"landregistry_bg_{re.sub(r'[^A-Z0-9]', '', title_number)}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+    name = evidence_name(f"landregistry_bg_{re.sub(r'[^A-Z0-9]', '', title_number)}", ".png")
     try:
         from app.core.s3 import upload_screenshot_to_s3_sync
         return upload_screenshot_to_s3_sync(png, name)
@@ -233,7 +295,7 @@ def _doc_kind(doc: dict) -> str:
 def _save_documents(res: dict, docs: list, title_number: str, register: bool, title_plan: bool) -> None:
     os.makedirs(DOWNLOAD_DIR, exist_ok=True)
     saved = {}
-    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    ts = unique_stamp()  # one stamp per job: every document of this order shares it
     only_one_type = register != title_plan
     for i, doc in enumerate(docs):
         # What the file is, by its content; only a file that says nothing either
@@ -282,8 +344,15 @@ def _apply_oc1(res: dict, oc: dict, title_number: str, register: bool, title_pla
                          if res["title_plan_local_path"] else
                          "HM Land Registry's reply did not contain the register")
         res["code"] = "ok"
+        # 3b-2: a requested plan that did not come back is a document problem on
+        # a successful order -- `ok` stays (the order went through), never a
+        # sign that nothing was bought.
+        if title_plan and not res["title_plan_local_path"]:
+            res["error"] = MSG_TITLE_PLAN_MISSING if register else MSG_TITLE_PLAN_ONLY_MISSING
         return res
-    return _fail(res, "unexpected", f"Unexpected response type {oc.get('type_code')!r}")
+    # 3b-S: the order request was sent and answered with something this code
+    # cannot read, so the order may have been placed -- not "unexpected".
+    return _outcome_unknown(res, f"unexpected response type {oc.get('type_code')!r}")
 
 
 def _order_copies(client, res: dict, title_number: str, register: bool, title_plan: bool) -> dict:
@@ -330,6 +399,9 @@ def _apply_epd(client, res: dict, epd: dict, register: bool, title_plan: bool) -
 
 
 RESULTS_DIR = os.path.join(DOWNLOAD_DIR, "results")
+# ⚠️ F10-d (permanent retention rule, the user 2026-12-24): NEVER delete these
+# files automatically. A stored result is this server's only record that an
+# order may have been placed; without it the duplicate-order protection is gone.
 
 
 def _result_path(message_id: str) -> Optional[str]:
@@ -339,8 +411,9 @@ def _result_path(message_id: str) -> Optional[str]:
     return os.path.join(RESULTS_DIR, f"{base}.json")
 
 
-def _store_result(message_id: str, res: dict) -> None:
-    """Keep this order's outcome under the caller's message id. Best effort.
+def _store_result(message_id: str, res: dict) -> bool:
+    """Keep this order's outcome under the caller's message id. Best effort:
+    never raises; returns whether it was stored (F10).
 
     ⚠️ WHY. The caller (CAT) waits a fixed time for the reply. When it gives up,
     this process carries on -- the order still completes, and HMLR still charges
@@ -351,31 +424,116 @@ def _store_result(message_id: str, res: dict) -> None:
     if not path:
         return
     try:
-        import json
         os.makedirs(RESULTS_DIR, exist_ok=True)
-        tmp = f"{path}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(res, f)
-        os.replace(tmp, path)
+        with _result_lock(path):
+            # Unique temp name (11b): the old fixed `<path>.tmp` was shared by an
+            # order and a poll writing the same id at once.
+            atomic_write_json(path, res)
+        return True
     except Exception as e:  # never lose the reply over its copy
+        # A lock failure lands here too (ResultLockUnavailable): nothing was
+        # written, and its message names no path or result content.
         logger.warning("Could not store the result for %s: %s", message_id, e)
+        return False
+
+
+def _store_final(message_id: str, res: dict) -> None:
+    """Store an order's or poll's final result (F10-b). If it cannot be stored,
+    the earlier `in_progress` marker stays (the write is atomic, so a failed
+    write leaves it) and CAT keeps reading "still working": never "not found".
+    Logged at ERROR with the message id and code only: no credentials, SOAP
+    content or customer details."""
+    if not _store_result(message_id, res):
+        logger.error("LR BG result for message id %s (code %s) was NOT stored; its in_progress "
+                     "marker stays. Check the HMLR portal for this order.", message_id, res.get("code"))
+
+
+class ResultLockUnavailable(Exception):
+    """The per-path lock for a stored result could not be taken, so the
+    result was NOT written (an unlocked write could replace a competing
+    writer's result)."""
+
+
+#: How long a result write waits for its per-path lock. The lock is only ever
+#: held for one small file write (milliseconds), never across an HMLR call.
+RESULT_LOCK_TIMEOUT_S = 10.0
+
+
+def _lock_dir() -> str:
+    """The shared lock directory for stored results (``SCRAPER_LOCK_DIR``).
+
+    In the app: the directory of the running capacity control (recorded at
+    start-up, which creates it). Without capacity control (command line,
+    standalone tests): the same setting, resolved the same way, and created if
+    missing, so every writer of a result uses the same striped lock files.
+    Raises if it cannot be resolved or created; the caller then writes nothing.
+    """
+    from app.core import concurrency
+    s = concurrency.settings()
+    if s is not None:
+        return str(s.lock_dir)
+    lock_dir = concurrency.resolve_lock_dir(os.environ.get(concurrency.LOCK_DIR_ENV))
+    os.makedirs(lock_dir, exist_ok=True)
+    return str(lock_dir)
+
+
+@contextlib.contextmanager
+def _result_lock(path: str):
+    """Serialise the writers of one stored result across threads and processes
+    (11b): the striped per-path lock shared with the IDU result writer. Held
+    only around the file write, never across an HMLR call. Every write takes
+    it: in the app, from the command line and in standalone tests alike.
+
+    If the lock cannot be established (lock directory unresolvable, missing or
+    unusable, or the lock not acquired within ``RESULT_LOCK_TIMEOUT_S``),
+    ``ResultLockUnavailable`` is raised and nothing is written: an unlocked
+    write could replace a competing writer's result. ``_store_result`` logs it
+    like any other failed store and never raises.
+    """
+    try:
+        held = locks.path_lock(_lock_dir(), path, timeout_s=RESULT_LOCK_TIMEOUT_S)
+        held.__enter__()
+    except Exception as e:
+        # Type only: an OSError's text would carry the lock directory path.
+        raise ResultLockUnavailable(
+            f"result lock not acquired ({type(e).__name__}); result not stored") from None
+    try:
+        yield
+    finally:
+        held.__exit__(None, None, None)
 
 
 def stored_result(message_id: str) -> dict:
     """The outcome stored for an order placed with `message_id`.
 
-    `code` is "in_progress" while that order is still running here, and
-    "not_found" when this server never saw the id (or it is malformed).
+    `code` is "in_progress" while that order is still running here.
+
+    ⚠️ F10 (the user's rule): the absence of an order record is never proof
+    that the order was not purchased. For a valid message id with no stored
+    file, or a file that cannot be read, the answer is `transport` with stage
+    "unknown" (CAT then holds the order and never polls HMLR into "failed").
+    "not_found" only for an id that is empty or malformed: this server never
+    orders under such an id (`order` refuses it as `invalid` before any call).
     """
     path = _result_path(message_id)
-    if not path or not os.path.isfile(path):
+    if not path:
         return {"code": "not_found", "error": "No order with that message id on this server"}
+    if not os.path.isfile(path):
+        return {"code": "transport", "stage": STAGE_UNKNOWN, "error": MSG_NO_RECORD}
     try:
         import json
         with open(path, encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
     except Exception as e:
-        return {"code": "not_found", "error": f"Stored result unreadable: {e}"}
+        logger.warning("Stored LR BG result for %s could not be read (%s)", message_id, type(e).__name__)
+        data = None
+    else:
+        if not isinstance(data, dict):
+            logger.warning("Stored LR BG result for %s could not be read (not an object: %s)",
+                           message_id, type(data).__name__)
+    if not isinstance(data, dict):
+        return {"code": "transport", "stage": STAGE_UNKNOWN, "error": MSG_STORED_UNREADABLE}
+    return data
 
 
 def order(
@@ -400,11 +558,17 @@ def order(
     (`stored_result`), marked "in_progress" while the order runs.
     """
     if _result_path(message_id):
-        _store_result(message_id, {**_empty_result(customer_reference), "code": "in_progress"})
+        # F10-a: nothing is sent unless its in_progress marker is stored (a lock
+        # that cannot be acquired counts as not stored). Then a lost final store
+        # leaves the marker, never "no record".
+        if not _store_result(message_id, {**_empty_result(customer_reference), "code": "in_progress"}):
+            logger.error("LR BG order %s NOT sent: its in_progress marker could not be stored",
+                         message_id)
+            return _lock_unavailable_result(customer_reference)
     res = _order(customer_reference, title_number, flat, house, street, town, postcode,
                  order_register, order_title_plan, message_id, client)
     if _result_path(message_id):
-        _store_result(message_id, res)
+        _store_final(message_id, res)
     return res
 
 
@@ -442,14 +606,40 @@ def _order(customer_reference, title_number, flat, house, street, town, postcode
     except InvalidInput as e:
         return _fail(res, "invalid", str(e))
     except BGTransportError as e:
+        if res["stage"] == "oc1" and e.may_have_arrived:
+            # F8: no reply to an order request that may have reached HMLR.
+            logger.error("Business Gateway order outcome unknown (no reply at oc1): %s", e)
+            return _outcome_unknown(res, str(e))
         logger.error("Business Gateway transport error at %s: %s", res["stage"] or "setup", e)
         return _fail(res, "transport", str(e))
+    except BGMalformedResponse as e:
+        if res["stage"] == "oc1":
+            # F9: an answer to the order that is not a Business Gateway response
+            # (not a SOAP fault) says nothing about whether it was processed.
+            logger.error("Business Gateway order outcome unknown (malformed reply at oc1): %s", e)
+            return _outcome_unknown(res, str(e))
+        logger.error("Business Gateway error at %s: %s", res["stage"] or "setup", e)
+        return _fail(res, "fault", str(e))
     except BGError as e:
         logger.error("Business Gateway error at %s: %s", res["stage"] or "setup", e)
         return _fail(res, "fault", str(e))
     except (ValueError, FileNotFoundError) as e:
+        if res["stage"] == "oc1":
+            # 3b-S: e.g. a document that could not be decoded or saved after the
+            # order request was sent. Not "config": the order may have been placed.
+            logger.error("Business Gateway order outcome unknown at oc1: %s", e)
+            return _outcome_unknown(res, str(e))
         logger.error("Business Gateway configuration error: %s", e)
         return _fail(res, "config", str(e))
+    except Exception as e:
+        # 3b-3: before, this escaped and left "in_progress" stored for good. Store
+        # the safe result (by how far the order got), then re-raise: the route
+        # still answers HTTP 500, as before (option B).
+        logger.exception("Business Gateway order failed unexpectedly at %s", res["stage"] or "setup")
+        _unexpected_failure(res, e, order_may_exist=res["stage"] == "oc1")
+        if _result_path(message_id):
+            _store_final(message_id, res)
+        raise
 
 
 def poll(
@@ -472,16 +662,66 @@ def poll(
     if not _result_path(base):
         base = ""
     if service == "epd" and base:
-        prior = stored_result(base)
-        if prior.get("stage") == "oc1" or prior.get("code") in ("ok", "no_document", "in_progress"):
+        # 11g: read, decide and mark `in_progress` under one hold of the
+        # result's lock, so of two concurrent polls of one EPD exactly one goes
+        # on to poll (and possibly order); the other gets the stored marker.
+        try:
+            prior = _check_and_mark_epd(base, customer_reference)
+        except ResultLockUnavailable as e:
+            logger.warning("LR BG poll for %s not started: %s", base, e)
+            return _lock_unavailable_result(customer_reference)
+        if prior is not None:
             return prior
-    if base:
+    elif base:
         _store_result(base, {**_empty_result(customer_reference), "code": "in_progress"})
     res = _poll(service, message_id, customer_reference, title_number, order_register,
                 order_title_plan, client, base)
     if base:
-        _store_result(base, res)
+        _store_final(base, res)
     return res
+
+
+def _check_and_mark_epd(base: str, customer_reference: str) -> Optional[dict]:
+    """The EPD poll's check-and-mark (11g), atomic across threads and processes.
+
+    Under the per-path lock of `<base>`'s stored result: if it already shows the
+    OC1 stage or `ok` / `no_document` / `in_progress` (the same conditions as
+    before), return it; otherwise write the `in_progress` marker and return None
+    (the caller polls). The lock is held only for this read and write, never
+    across the HMLR call. Raises ResultLockUnavailable (nothing read, nothing
+    written) if the lock cannot be established -- and, since F10-a, also when
+    the marker cannot be written: this poll may go on to order, and an order is
+    never sent without its marker (before F10 the poll went on).
+    """
+    path = _result_path(base)
+    with _result_lock(path):
+        prior = stored_result(base)
+        if prior.get("stage") == "oc1" or prior.get("code") in ("ok", "no_document", "in_progress"):
+            return prior
+        # Batch 3: an order whose outcome is unknown (stage "unknown") may have
+        # been placed -- polling the EPD again could order (and pay) a second time.
+        if is_outcome_unknown(prior):
+            return prior
+        try:
+            os.makedirs(RESULTS_DIR, exist_ok=True)
+            atomic_write_json(path, {**_empty_result(customer_reference), "code": "in_progress"})
+        except Exception as e:
+            # Type only: an OSError's text would carry the results path.
+            raise ResultLockUnavailable(
+                f"in_progress marker not stored ({type(e).__name__}); nothing sent") from None
+    return None
+
+
+def _lock_unavailable_result(customer_reference: str) -> dict:
+    """The reply when the check-and-mark lock cannot be established: nothing was
+    read or written and nothing was sent to HMLR. It is the Business Gateway busy
+    reply of Q26 (`code` "unreachable", `stage` ""), with the approved text for
+    unavailable capacity control (Q25), exactly as the route gives when its lock
+    directory is unusable."""
+    from app.core.concurrency import MSG_UNUSABLE
+    res = _empty_result(customer_reference or "")
+    res["stage"] = ""
+    return _fail(res, "unreachable", MSG_UNUSABLE)
 
 
 def _poll(service, message_id, customer_reference, title_number, order_register,
@@ -508,11 +748,37 @@ def _poll(service, message_id, customer_reference, title_number, order_register,
     except InvalidInput as e:
         return _fail(res, "invalid", str(e))
     except BGTransportError as e:
+        if service != "oc1" and res["stage"] == "oc1" and e.may_have_arrived:
+            # F8: an EPD reply went on to order and that order request got no reply.
+            # (A collect that gets no reply stays transport/oc1: it ordered nothing,
+            # and a queued order is collected again.)
+            logger.error("Business Gateway order outcome unknown (no reply at oc1): %s", e)
+            return _outcome_unknown(res, str(e))
         logger.error("Business Gateway poll transport error: %s", e)
         return _fail(res, "transport", str(e))
+    except BGMalformedResponse as e:
+        if service == "oc1" or res["stage"] == "oc1":
+            # F9: collecting an order, or an order placed from an EPD reply.
+            logger.error("Business Gateway order outcome unknown (malformed reply): %s", e)
+            return _outcome_unknown(res, str(e))
+        logger.error("Business Gateway poll error: %s", e)
+        return _fail(res, "fault", str(e))
     except BGError as e:
         logger.error("Business Gateway poll error: %s", e)
         return _fail(res, "fault", str(e))
     except (ValueError, FileNotFoundError) as e:
+        # Collecting an OC1 order, or an EPD reply that went on to order (stage
+        # "oc1"): the order may exist, so its outcome is unknown, not "config".
+        if service == "oc1" or res["stage"] == "oc1":
+            logger.error("Business Gateway order outcome unknown while collecting: %s", e)
+            return _outcome_unknown(res, str(e))
         logger.error("Business Gateway configuration error: %s", e)
         return _fail(res, "config", str(e))
+    except Exception as e:
+        # 3b-3, as in _order: store the safe result under `base`, then re-raise
+        # (HTTP 500 as before) instead of leaving "in_progress" stored for good.
+        logger.exception("Business Gateway poll failed unexpectedly at %s", res["stage"] or "setup")
+        _unexpected_failure(res, e, order_may_exist=service == "oc1" or res["stage"] == "oc1")
+        if base:
+            _store_final(base, res)
+        raise

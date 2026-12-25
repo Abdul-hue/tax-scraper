@@ -8,6 +8,8 @@ from playwright.sync_api import sync_playwright
 from .models import NationwideQuery, NationwideResult
 from .parser import parse_results
 from ..common.browser import get_browser_args
+from ..common.naming import evidence_name
+from ..common.cleanup import close_quietly_on_error
 from app.core.s3 import upload_screenshot_to_s3_sync
 
 logger = logging.getLogger(__name__)
@@ -83,7 +85,7 @@ class NationwideScraper:
     def _sync_scrape(self, query: NationwideQuery) -> NationwideResult:
         logger.info(
             f"Starting Nationwide HPI scrape for region='{query.region}', "
-            f"value={query.property_value}, from={query.from_year}Q{query.from_quarter}, "
+            f"value given={bool(query.property_value)}, from={query.from_year}Q{query.from_quarter}, "
             f"to={query.to_year}Q{query.to_quarter}"
         )
 
@@ -203,8 +205,7 @@ class NationwideScraper:
                     parsed.scraped_at = result.scraped_at
 
                     # Screenshot capture
-                    _ts = time.strftime("%Y%m%d_%H%M%S")
-                    _ss_name = f"nationwide_{_ts}.png"
+                    _ss_name = evidence_name("nationwide", ".png")
                     try:
                         screenshot_bytes = page.screenshot(full_page=True)
                         parsed.screenshot_url = upload_screenshot_to_s3_sync(screenshot_bytes, _ss_name)
@@ -214,7 +215,8 @@ class NationwideScraper:
                     return parsed
 
                 finally:
-                    browser.close()
+                    # A close error no longer replaces an earlier error (Stage 11f).
+                    close_quietly_on_error(browser, "browser", logger)
 
         except Exception as e:
             logger.error(f"Nationwide scrape failed: {e}", exc_info=True)

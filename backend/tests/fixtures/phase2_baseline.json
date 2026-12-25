@@ -1,0 +1,734 @@
+{
+ "_meta": {
+  "captured": "2026-12-24, Phase 2 step 0, BEFORE any Phase 2 edit",
+  "how": "tests/_phase2_harness.py capture(): every route x success/error/exception through main.app with fakes",
+  "source": "app/scrapers/service.py and main.py as in the working tree; sha1 of `git diff HEAD -- app/scrapers/service.py main.py` = 6d0c8776fa56ff57d852894c2c4e3067f82fa82a"
+ },
+ "child_maintenance/error": {
+  "body": {
+   "error": "fake error",
+   "pdf_url": null,
+   "reason": "",
+   "result": "",
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": null
+  },
+  "status": 200
+ },
+ "child_maintenance/exception": {
+  "body": "Internal Server Error",
+  "status": 500
+ },
+ "child_maintenance/success": {
+  "body": {
+   "error": null,
+   "pdf_url": null,
+   "reason": "fake reason",
+   "result": "£10.00 a week",
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": null
+  },
+  "status": 200
+ },
+ "counciltax/error": {
+  "body": {
+   "error": "fake error",
+   "postcode": "LS1 1AA",
+   "properties": [],
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": null
+  },
+  "status": 200
+ },
+ "counciltax/exception": {
+  "body": "Internal Server Error",
+  "status": 500
+ },
+ "counciltax/success": {
+  "body": {
+   "error": null,
+   "postcode": "LS1 1AA",
+   "properties": [
+    {
+     "address": "1 Fake Street",
+     "annual_amount": "£1,800",
+     "band": "C",
+     "local_authority": "",
+     "monthly_amount": 150.0,
+     "postcode": "LS1 1AA"
+    }
+   ],
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": null
+  },
+  "status": 200
+ },
+ "eiir/error": {
+  "body": {
+   "dob": "01/02/1980",
+   "error": "fake error",
+   "forename": "Ann",
+   "in_iva": false,
+   "matched_records": [],
+   "pages_read": 0,
+   "records": [],
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": null,
+   "search_term": "Ann Example",
+   "surname": "Example",
+   "total_records": null,
+   "truncated": false,
+   "verdict": ""
+  },
+  "status": 200
+ },
+ "eiir/exception": {
+  "body": "Internal Server Error",
+  "status": 500
+ },
+ "eiir/success": {
+  "body": {
+   "dob": "01/02/1980",
+   "error": null,
+   "forename": "Ann",
+   "in_iva": false,
+   "matched_records": [],
+   "pages_read": 1,
+   "records": [],
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": null,
+   "search_term": "Ann Example",
+   "surname": "Example",
+   "total_records": 0,
+   "truncated": false,
+   "verdict": "not_on_register"
+  },
+  "status": 200
+ },
+ "idu_api/error": {
+  "body": {
+   "address_detail": {},
+   "address_links": [],
+   "ccj": {},
+   "code": "failed",
+   "company_director": {},
+   "credit_active": {},
+   "date_of_search": "",
+   "dob_verification": {},
+   "error": "fake error",
+   "gone_away": {},
+   "insolvency": {},
+   "mortality": {},
+   "pdf_url": null,
+   "pep_entries": [],
+   "property_detail": {},
+   "sanction_result": "",
+   "score": "",
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": null,
+   "search_activity": {},
+   "search_id": "",
+   "source": "idu_api",
+   "summary_items": [],
+   "verdict": ""
+  },
+  "status": 200
+ },
+ "idu_api/exception": {
+  "body": "Internal Server Error",
+  "status": 500
+ },
+ "idu_api/success": {
+  "body": {
+   "address_detail": {},
+   "address_links": [],
+   "ccj": {},
+   "code": "ok",
+   "company_director": {},
+   "credit_active": {},
+   "date_of_search": "",
+   "dob_verification": {},
+   "error": null,
+   "gone_away": {},
+   "insolvency": {},
+   "mortality": {},
+   "pdf_url": null,
+   "pep_entries": [],
+   "property_detail": {},
+   "sanction_result": "",
+   "score": "",
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": null,
+   "search_activity": {},
+   "search_id": "S1",
+   "source": "idu_api",
+   "summary_items": [],
+   "verdict": "PASS"
+  },
+  "status": 200
+ },
+ "lps/error": {
+  "body": {
+   "error": "fake error",
+   "pages_scraped": 0,
+   "properties": [],
+   "property_details": [],
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": null,
+   "search_type": "postcode",
+   "success": false,
+   "total_found": 0,
+   "truncated": false
+  },
+  "status": 200
+ },
+ "lps/exception": {
+  "body": {
+   "error": "boom",
+   "results": []
+  },
+  "status": 200
+ },
+ "lps/success": {
+  "body": {
+   "error": "",
+   "pages_scraped": 1,
+   "properties": [
+    {
+     "capital_value": "£100,000",
+     "full_address": "1 Fake Street",
+     "property_id": "1",
+     "total_nav": ""
+    }
+   ],
+   "property_details": [],
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": null,
+   "search_type": "postcode",
+   "success": true,
+   "total_found": 1,
+   "truncated": false
+  },
+  "status": 200
+ },
+ "lr_bg_order/error": {
+  "body": {
+   "address": "",
+   "administered_by": "",
+   "bg_env": "",
+   "code": "no_title",
+   "customer_reference": "r1",
+   "error": "fake error",
+   "hmlr_reference": "",
+   "message_ids": {
+    "epd": "",
+    "oc1": ""
+   },
+   "pending": null,
+   "price": "",
+   "register_data": {},
+   "register_local_path": "",
+   "register_url": "",
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": null,
+   "source": "business_gateway",
+   "stage": "",
+   "tenure": "",
+   "title_matches": [],
+   "title_number": "",
+   "title_plan_data": {},
+   "title_plan_local_path": "",
+   "title_plan_url": ""
+  },
+  "status": 200
+ },
+ "lr_bg_order/exception": {
+  "body": "Internal Server Error",
+  "status": 500
+ },
+ "lr_bg_order/success": {
+  "body": {
+   "address": "",
+   "administered_by": "",
+   "bg_env": "",
+   "code": "ok",
+   "customer_reference": "r1",
+   "error": null,
+   "hmlr_reference": "",
+   "message_ids": {
+    "epd": "",
+    "oc1": ""
+   },
+   "pending": null,
+   "price": "",
+   "register_data": {},
+   "register_local_path": "downloads/landregistry/x.pdf",
+   "register_url": "",
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": null,
+   "source": "business_gateway",
+   "stage": "",
+   "tenure": "",
+   "title_matches": [],
+   "title_number": "T1",
+   "title_plan_data": {},
+   "title_plan_local_path": "",
+   "title_plan_url": ""
+  },
+  "status": 200
+ },
+ "lr_bg_poll/error": {
+  "body": {
+   "address": "",
+   "administered_by": "",
+   "bg_env": "",
+   "code": "no_title",
+   "customer_reference": "r1",
+   "error": "fake error",
+   "hmlr_reference": "",
+   "message_ids": {
+    "epd": "",
+    "oc1": ""
+   },
+   "pending": null,
+   "price": "",
+   "register_data": {},
+   "register_local_path": "",
+   "register_url": "",
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": null,
+   "source": "business_gateway",
+   "stage": "",
+   "tenure": "",
+   "title_matches": [],
+   "title_number": "",
+   "title_plan_data": {},
+   "title_plan_local_path": "",
+   "title_plan_url": ""
+  },
+  "status": 200
+ },
+ "lr_bg_poll/exception": {
+  "body": "Internal Server Error",
+  "status": 500
+ },
+ "lr_bg_poll/success": {
+  "body": {
+   "address": "",
+   "administered_by": "",
+   "bg_env": "",
+   "code": "ok",
+   "customer_reference": "r1",
+   "error": null,
+   "hmlr_reference": "",
+   "message_ids": {
+    "epd": "",
+    "oc1": ""
+   },
+   "pending": null,
+   "price": "",
+   "register_data": {},
+   "register_local_path": "downloads/landregistry/x.pdf",
+   "register_url": "",
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": null,
+   "source": "business_gateway",
+   "stage": "",
+   "tenure": "",
+   "title_matches": [],
+   "title_number": "T1",
+   "title_plan_data": {},
+   "title_plan_local_path": "",
+   "title_plan_url": ""
+  },
+  "status": 200
+ },
+ "lr_portal/error": {
+  "body": {
+   "address": "",
+   "administered_by": "",
+   "customer_reference": "r1",
+   "error": "no_results",
+   "register_data": {},
+   "register_local_path": "",
+   "register_url": "",
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": null,
+   "tenure": "",
+   "title_number": "",
+   "title_plan_data": {},
+   "title_plan_local_path": "",
+   "title_plan_url": ""
+  },
+  "status": 200
+ },
+ "lr_portal/exception": {
+  "body": {
+   "error": "boom",
+   "register_data": {},
+   "title_plan_data": {},
+   "traceback": "<traceback: RuntimeError: boom>"
+  },
+  "status": 200
+ },
+ "lr_portal/success": {
+  "body": {
+   "address": "",
+   "administered_by": "",
+   "customer_reference": "r1",
+   "error": null,
+   "register_data": {
+    "A": "x"
+   },
+   "register_local_path": "",
+   "register_url": "https://example.invalid/r.pdf",
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": null,
+   "tenure": "",
+   "title_number": "T1",
+   "title_plan_data": {},
+   "title_plan_local_path": "",
+   "title_plan_url": ""
+  },
+  "status": 200
+ },
+ "mouseprice/error": {
+  "body": {
+   "error": "fake error",
+   "message": "Error scraping postcode: fake error",
+   "parse_success": false,
+   "postcode": "LS1 1AA",
+   "status": "error",
+   "traceback": "<traceback>"
+  },
+  "status": 200
+ },
+ "mouseprice/exception": {
+  "body": "Internal Server Error",
+  "status": 500
+ },
+ "mouseprice/success": {
+  "body": {
+   "average_price": "£250,000",
+   "avg_psqm": "£3,000",
+   "html_file": "output/m.html",
+   "no_results": false,
+   "no_results_reason": "",
+   "number_of_sales": "12",
+   "parse_success": true,
+   "postcode": "LS1 1AA",
+   "screenshot_url": null,
+   "url": "https://example.invalid/m"
+  },
+  "status": 200
+ },
+ "nationwide/error": {
+  "body": {
+   "description": "",
+   "error": "fake error",
+   "from_label": "",
+   "from_value": "",
+   "percentage_change": "",
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_path": null,
+   "screenshot_url": null,
+   "to_label": "",
+   "to_value": ""
+  },
+  "status": 200
+ },
+ "nationwide/exception": {
+  "body": "Internal Server Error",
+  "status": 500
+ },
+ "nationwide/success": {
+  "body": {
+   "description": "fake",
+   "error": null,
+   "from_label": "Q1 2020",
+   "from_value": "£200,000",
+   "percentage_change": "25%",
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_path": null,
+   "screenshot_url": null,
+   "to_label": "Q1 2024",
+   "to_value": "£250,000"
+  },
+  "status": 200
+ },
+ "parkers/error": {
+  "body": {
+   "config": {},
+   "error": "not_found",
+   "make": "",
+   "message": "fake error",
+   "model": "",
+   "plate": "AB12CDE",
+   "prices": {
+    "dealer_high": null,
+    "dealer_low": null,
+    "part_exchange": null,
+    "private_high": null,
+    "private_low": null
+   },
+   "reg_plate": "",
+   "scraped_at": "",
+   "screenshot_url": null,
+   "vehicle_details": {},
+   "vehicle_full_name": "",
+   "vehicle_image": "",
+   "vehicle_version": "",
+   "year": ""
+  },
+  "status": 200
+ },
+ "parkers/exception": {
+  "body": "Internal Server Error",
+  "status": 500
+ },
+ "parkers/success": {
+  "body": {
+   "config": {
+    "plate": "AB12CDE"
+   },
+   "error": null,
+   "make": "Fake",
+   "message": null,
+   "model": "Car",
+   "plate": "AB12CDE",
+   "prices": {
+    "dealer_high": null,
+    "dealer_low": null,
+    "part_exchange": "£800",
+    "private_high": "£1,500",
+    "private_low": "£1,000"
+   },
+   "reg_plate": "AB12CDE",
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": null,
+   "vehicle_details": {},
+   "vehicle_full_name": "",
+   "vehicle_image": "",
+   "vehicle_version": "",
+   "year": "2020"
+  },
+  "status": 200
+ },
+ "propertydata/error": {
+  "body": {
+   "candidates": [],
+   "change_since_last_sold": "",
+   "change_since_last_sold_pct": "",
+   "confidence": "",
+   "error": "fake error",
+   "error_code": "X03",
+   "estimate": "",
+   "estimate_value": null,
+   "last_sold": "",
+   "last_sold_price": null,
+   "matched_address": "",
+   "nearby_sales": null,
+   "postcode": "",
+   "query_address": "1 Fake Street",
+   "sale_history": [],
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": null,
+   "success": false,
+   "uprn": ""
+  },
+  "status": 200
+ },
+ "propertydata/exception": {
+  "body": "Internal Server Error",
+  "status": 500
+ },
+ "propertydata/success": {
+  "body": {
+   "candidates": [],
+   "change_since_last_sold": "",
+   "change_since_last_sold_pct": "",
+   "confidence": "high",
+   "error": null,
+   "error_code": null,
+   "estimate": "£250,000",
+   "estimate_value": 250000,
+   "last_sold": "",
+   "last_sold_price": null,
+   "matched_address": "",
+   "nearby_sales": null,
+   "postcode": "LS1 1AA",
+   "query_address": "1 Fake Street",
+   "sale_history": [],
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": "https://example.invalid/evidence.png",
+   "success": true,
+   "uprn": ""
+  },
+  "status": 200
+ },
+ "rightmove/error": {
+  "body": {
+   "candidates": [],
+   "change_since_last_sold": "",
+   "change_since_last_sold_pct": "",
+   "change_vs_last_month": "",
+   "change_vs_last_month_pct": "",
+   "debug_html_path": null,
+   "details_url": "",
+   "error": "fake error",
+   "estimate": "",
+   "estimate_high": null,
+   "estimate_low": null,
+   "estimate_range": "",
+   "estimate_updated": "",
+   "estimate_value": null,
+   "last_sold": "",
+   "matched_address": "",
+   "postcode": "",
+   "proxy_used": null,
+   "query_address": "1 Fake Street, LS1 1AA",
+   "sale_history": [],
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": null,
+   "success": false
+  },
+  "status": 200
+ },
+ "rightmove/exception": {
+  "body": "Internal Server Error",
+  "status": 500
+ },
+ "rightmove/success": {
+  "body": {
+   "candidates": [],
+   "change_since_last_sold": "",
+   "change_since_last_sold_pct": "",
+   "change_vs_last_month": "",
+   "change_vs_last_month_pct": "",
+   "debug_html_path": null,
+   "details_url": "",
+   "error": null,
+   "estimate": "£250,000",
+   "estimate_high": null,
+   "estimate_low": null,
+   "estimate_range": "",
+   "estimate_updated": "",
+   "estimate_value": 250000,
+   "last_sold": "",
+   "matched_address": "",
+   "postcode": "",
+   "proxy_used": null,
+   "query_address": "1 Fake Street, LS1 1AA",
+   "sale_history": [],
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": null,
+   "success": true
+  },
+  "status": 200
+ },
+ "rightmove_addresses/error": {
+  "body": {
+   "addresses": [],
+   "error": "fake error",
+   "postcode": "LS1 1AA"
+  },
+  "status": 200
+ },
+ "rightmove_addresses/exception": {
+  "body": {
+   "addresses": [],
+   "error": "boom",
+   "postcode": "LS1 1AA"
+  },
+  "status": 200
+ },
+ "rightmove_addresses/success": {
+  "body": {
+   "addresses": [
+    {
+     "address": "1 Fake Street",
+     "details_url": "https://example.invalid/1"
+    }
+   ],
+   "error": null,
+   "postcode": "LS1 1AA"
+  },
+  "status": 200
+ },
+ "taxman/error": {
+  "body": {
+   "config": {
+    "age": "under 65",
+    "allowances": 0,
+    "blind": false,
+    "married": false,
+    "ni_letter": "A",
+    "no_ni": false,
+    "pension_amount": 0,
+    "pension_relief": "Net",
+    "pension_type": "£",
+    "region": "UK",
+    "rental_expenses": 0,
+    "rental_income": 0,
+    "salary": 30000,
+    "salary_period": "month",
+    "student_loan": "No",
+    "tax_code": "",
+    "tax_year": "2025/26"
+   },
+   "error": "fake error",
+   "payslip": [],
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": null,
+   "summary": {},
+   "url": "https://www.listentotaxman.com"
+  },
+  "status": 200
+ },
+ "taxman/exception": {
+  "body": "Internal Server Error",
+  "status": 500
+ },
+ "taxman/success": {
+  "body": {
+   "config": {
+    "age": "under 65",
+    "allowances": 0,
+    "blind": false,
+    "married": false,
+    "ni_letter": "A",
+    "no_ni": false,
+    "pension_amount": 0,
+    "pension_relief": "Net",
+    "pension_type": "£",
+    "region": "UK",
+    "rental_expenses": 0,
+    "rental_income": 0,
+    "salary": 30000,
+    "salary_period": "month",
+    "student_loan": "No",
+    "tax_code": "",
+    "tax_year": "2025/26"
+   },
+   "error": null,
+   "payslip": [
+    {
+     "label": "Gross Pay",
+     "monthly": "£2,500",
+     "percent": "",
+     "weekly": "£576.92",
+     "yearly": "£30,000"
+    }
+   ],
+   "scraped_at": "2026-01-02T03:04:05Z",
+   "screenshot_url": "https://example.invalid/t.png",
+   "summary": {
+    "Gross Pay": {
+     "yearly": "£30,000"
+    }
+   },
+   "url": "https://www.listentotaxman.com"
+  },
+  "status": 200
+ }
+}

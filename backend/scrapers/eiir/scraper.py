@@ -8,6 +8,7 @@ from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeo
 
 from .models import EiirQuery, EiirResult, EiirRecord
 from .parser import (
+    parse_html,
     is_results_page,
     parse_results,
     parse_next_page_url,
@@ -18,6 +19,10 @@ from .parser import (
     is_iva,
 )
 from ..common.browser import get_browser_args
+from ..common.naming import evidence_name
+from ..common.cleanup import close_quietly_on_error
+from ..common.debug_artifacts import debug_artifacts_enabled
+from app.core.log_privacy import url_for_log
 from app.core.s3 import upload_screenshot_to_s3_sync
 
 logger = logging.getLogger(__name__)
@@ -97,7 +102,8 @@ class EiirScraper:
             result.error = f"could not parse DOB '{query.dob}' — use DD/MM/YYYY"
             return result
 
-        logger.info("Starting EIIR search for '%s' (dob=%s)", search_term, target_dob or "none")
+        # RR4: never the name or date of birth.
+        logger.info("Starting EIIR search (dob given=%s)", bool(target_dob))
         # From here, not from page 2: browser start-up and the search itself
         # count against CAT's 60s too.
         page_deadline = time.monotonic() + PAGE_TIME_BUDGET_SECONDS
@@ -108,11 +114,17 @@ class EiirScraper:
         try:
             with sync_playwright() as p:
                 browser = p.chromium.launch(headless=self.headless, args=get_browser_args())
-                context = browser.new_context(
-                    user_agent=USER_AGENT,
-                    viewport={"width": 1440, "height": 900},
-                )
-                page = context.new_page()
+                # A failure opening the context or page closes the browser and
+                # gives the same error result as before (Stage 11f).
+                try:
+                    context = browser.new_context(
+                        user_agent=USER_AGENT,
+                        viewport={"width": 1440, "height": 900},
+                    )
+                    page = context.new_page()
+                except BaseException:
+                    close_quietly_on_error(browser, "browser", logger)
+                    raise
 
                 try:
                     # ⚠️ AN ERROR PAGE IS NOT "NOBODY FOUND". The site
@@ -122,10 +134,12 @@ class EiirScraper:
                     # then fail the search so CAT asks for a re-run.
                     for attempt in (1, 2):
                         html = self._submit_search(page, search_term)
-                        if is_results_page(html):
+                        # Parsed once; the helpers below share this tree (16a).
+                        soup = parse_html(html)
+                        if is_results_page(soup):
                             break
-                        logger.warning("EIIR search for '%s' returned a non-results page "
-                                       "(attempt %d, %d bytes)", search_term, attempt, len(html))
+                        logger.warning("EIIR search returned a non-results page "
+                                       "(attempt %d, %d bytes)", attempt, len(html))
                         if attempt == 1:
                             time.sleep(RETRY_PAUSE_SECONDS)
                     else:
@@ -133,11 +147,12 @@ class EiirScraper:
                                         "results — re-run the search.")
                         return result
 
-                    os.makedirs("debug", exist_ok=True)
-                    with open("debug/eiir_last.html", "w", encoding="utf-8") as f:
-                        f.write(html)
+                    if debug_artifacts_enabled():      # SCRAPER_DEBUG_ARTIFACTS, default on
+                        os.makedirs("debug", exist_ok=True)
+                        with open("debug/eiir_last.html", "w", encoding="utf-8") as f:
+                            f.write(html)
 
-                    records = parse_results(html)
+                    records = parse_results(soup)
 
                     # ⚠️ SCREENSHOT THE RESULTS PAGE NOW — BEFORE ANY DETAIL
                     # PAGE IS OPENED. _enrich_with_details() navigates this
@@ -152,9 +167,9 @@ class EiirScraper:
                     # every hit for the name, with the count.
                     result.screenshot_url = self._capture_screenshot(page)
 
-                    result.total_records = parse_total_records(html)
+                    result.total_records = parse_total_records(soup)
                     records, result.pages_read, result.truncated, page_failed = (
-                        self._read_further_pages(page, html, records, page_deadline))
+                        self._read_further_pages(page, soup, records, page_deadline))
                     # Belt and braces: fewer rows than the register's own count
                     # means something was missed, however it happened.
                     if result.total_records and len(records) < result.total_records:
@@ -188,7 +203,7 @@ class EiirScraper:
                     return result
 
                 finally:
-                    browser.close()
+                    close_quietly_on_error(browser, "browser", logger)
 
         except Exception as e:
             logger.error("EIIR scrape failed: %s", e, exc_info=True)
@@ -217,14 +232,13 @@ class EiirScraper:
         — a missing screenshot must not fail the search)."""
         try:
             screenshot_bytes = page.screenshot(full_page=True)
-            ts = time.strftime("%Y%m%d_%H%M%S")
-            return upload_screenshot_to_s3_sync(screenshot_bytes, f"eiir_{ts}.png")
+            return upload_screenshot_to_s3_sync(screenshot_bytes, evidence_name("eiir", ".png"))
         except Exception as e:
             logger.warning("EIIR screenshot upload failed: %s", e)
             return None
 
     @staticmethod
-    def _read_further_pages(page, first_html: str, records: list[EiirRecord],
+    def _read_further_pages(page, first_html, records: list[EiirRecord],
                             deadline: Optional[float] = None):
         """
         Follow the results' "Next" link from page 1 to the last page, adding
@@ -240,6 +254,9 @@ class EiirScraper:
         specified URL cannot be found." page), twice. Read as a results page
         it had no rows and no "Next" link, so the walk used to end there
         quietly, untruncated (live: "John Smith" stopped at page 5 of 15).
+
+        `first_html` is page 1 as text or as its parsed tree; each later page
+        is parsed once and the tree shared by the helpers (16a).
         """
         def seconds_left() -> float:
             return float("inf") if deadline is None else deadline - time.monotonic()
@@ -249,7 +266,7 @@ class EiirScraper:
         next_url = parse_next_page_url(first_html)
 
         while next_url and pages_read < MAX_RESULT_PAGES and seconds_left() > 0:
-            html, rows = None, []
+            html, soup, rows = None, None, []
             for attempt in (1, 2):
                 if attempt == 2:
                     if seconds_left() <= RETRY_PAUSE_SECONDS:
@@ -265,15 +282,17 @@ class EiirScraper:
                         pass
                     candidate = page.content()
                 except Exception as e:
-                    logger.warning("EIIR results page %s failed (attempt %d): %s", next_url, attempt, e)
+                    logger.warning("EIIR results page %s failed (attempt %d): %s",
+                                   url_for_log(next_url), attempt, e)
                     continue
                 # A page past page 1 always has rows; one without is not an answer.
-                candidate_rows = parse_results(candidate) if is_results_page(candidate) else []
+                candidate_soup = parse_html(candidate)
+                candidate_rows = parse_results(candidate_soup) if is_results_page(candidate_soup) else []
                 if candidate_rows:
-                    html, rows = candidate, candidate_rows
+                    html, soup, rows = candidate, candidate_soup, candidate_rows
                     break
                 logger.warning("EIIR results page %s came back without results (attempt %d, %d bytes)",
-                               next_url, attempt, len(candidate))
+                               url_for_log(next_url), attempt, len(candidate))
             if html is None:
                 return records, pages_read, True, True
 
@@ -283,7 +302,7 @@ class EiirScraper:
                     continue
                 seen.add(record.detail_url)
                 records.append(record)
-            next_url = parse_next_page_url(html)
+            next_url = parse_next_page_url(soup)
 
         if next_url:
             logger.warning("EIIR results stopped after %d pages (%d records read, %s) — more exist",
@@ -342,7 +361,7 @@ class EiirScraper:
                 if key_fields["status"] and not record.status:
                     record.status = key_fields["status"]
             except Exception as e:
-                logger.warning("Failed to load EIIR detail page %s: %s", record.detail_url, e)
+                logger.warning("Failed to load EIIR detail page %s: %s", url_for_log(record.detail_url), e)
 
     def _compute_verdict(self, result: EiirResult, target_dob: Optional[str]) -> None:
         """

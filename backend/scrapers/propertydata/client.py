@@ -28,6 +28,8 @@ from typing import Any, Dict, Optional
 import requests
 from requests.adapters import HTTPAdapter
 
+from ..common.atomic import atomic_write_json
+
 logger = logging.getLogger(__name__)
 
 BASE_URL = "https://api.propertydata.co.uk"
@@ -174,8 +176,10 @@ class PropertyDataClient:
             return
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(f".{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(body), encoding="utf-8")
-            os.replace(tmp, path)
+            # Unique temp name per process, thread and call (11b): the old
+            # pid-only name was shared by two threads of one worker writing
+            # the same key. Two writers of one key: the last complete one wins
+            # (both hold the same provider answer for that key).
+            atomic_write_json(path, body)
         except OSError as e:
             logger.warning("Could not cache PropertyData answer: %s", e)

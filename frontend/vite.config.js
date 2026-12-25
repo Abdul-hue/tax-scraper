@@ -11,8 +11,9 @@ export default defineConfig({
                 target: 'http://localhost:8000',
                 changeOrigin: true,
                 rewrite: (path) => path.replace(/^\/api/, ''),
-                timeout: 120000,
-                proxyTimeout: 120000,
+                // 5 min: Rightmove/IDU/EIIR requests can run longer than 2 min
+                timeout: 300000,
+                proxyTimeout: 300000,
             },
             '/static': {
                 target: 'http://localhost:8000',

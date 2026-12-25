@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import threading
 from urllib.parse import quote
 
 import boto3
@@ -20,13 +21,38 @@ def _build_s3_client():
         read_timeout=10,
         retries={'max_attempts': 2}
     )
-    return boto3.client(
+    # A private boto3 Session, used only here and only under _CLIENT_LOCK:
+    # boto3's shared default session is not safe for concurrent client creation.
+    return boto3.session.Session().client(
         "s3",
         region_name=AWS_REGION,
         aws_access_key_id=AWS_ACCESS_KEY_ID,
         aws_secret_access_key=AWS_SECRET_ACCESS_KEY,
         config=config,
     )
+
+
+# One S3 client per process (Phase 5, 16c). boto3 clients are thread-safe;
+# the client is created once, under the lock, and never changed afterwards.
+# Keyed by process id, so a forked child builds its own and never uses its
+# parent's. A failed creation is not kept: the next upload tries again and
+# raises exactly as before.
+_CLIENT_LOCK = threading.Lock()
+_client = None
+_client_pid = None
+
+
+def _get_s3_client():
+    global _client, _client_pid
+    pid = os.getpid()
+    client = _client
+    if client is not None and _client_pid == pid:
+        return client
+    with _CLIENT_LOCK:
+        if _client is None or _client_pid != pid:
+            _client = _build_s3_client()
+            _client_pid = pid
+        return _client
 
 
 def _upload_screenshot_sync(screenshot_bytes: bytes, filename: str, content_type: str = "image/png") -> str:
@@ -40,7 +66,7 @@ def _upload_screenshot_sync(screenshot_bytes: bytes, filename: str, content_type
         )
 
     s3_key = f"screenshots/{filename}"
-    client = _build_s3_client()
+    client = _get_s3_client()
 
     try:
         client.put_object(

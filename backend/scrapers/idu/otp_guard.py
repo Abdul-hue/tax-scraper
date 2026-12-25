@@ -47,6 +47,9 @@ from pathlib import Path
 
 from filelock import FileLock
 
+from ..common.atomic import atomic_write_json
+from ..common.env_settings import IntSetting, env_int
+
 logger = logging.getLogger(__name__)
 
 _SESSIONS_DIR = Path(__file__).parent.parent.parent / "output" / "sessions"
@@ -59,12 +62,18 @@ _OTP_STATE_PATH = _SESSIONS_DIR / "idu_otp_state.json"
 # account. Tracesmart's OTP page itself has a resend cooldown, and repeated
 # sends within it are what causes Tracesmart to lock the account — this must
 # stay comfortably above that page's own cooldown. Configurable via env.
-OTP_MIN_INTERVAL_SECONDS = int(os.getenv("IDU_OTP_MIN_INTERVAL_SECONDS", "90"))
+# RR6: validated (scrapers/common/env_settings.py) -- an invalid value logs one
+# configuration ERROR and gives the default; it never stops this module
+# importing. Below 30 s would let sends fall inside the page's own cooldown.
+OTP_MIN_INTERVAL_SETTING = IntSetting("IDU_OTP_MIN_INTERVAL_SECONDS", 90, 30, 3600, "seconds")
+OTP_MIN_INTERVAL_SECONDS = env_int(OTP_MIN_INTERVAL_SETTING, log=logger)
 
 # How long a process may hold the login lock before we assume something is
 # stuck and let a waiter proceed anyway (avoids indefinite deadlock if a
 # process dies mid-login without releasing cleanly).
-_LOGIN_LOCK_TIMEOUT_SECONDS = int(os.getenv("IDU_LOGIN_LOCK_TIMEOUT_SECONDS", "180"))
+# RR6: validated as above.
+LOGIN_LOCK_TIMEOUT_SETTING = IntSetting("IDU_LOGIN_LOCK_TIMEOUT_SECONDS", 180, 30, 3600, "seconds")
+_LOGIN_LOCK_TIMEOUT_SECONDS = env_int(LOGIN_LOCK_TIMEOUT_SETTING, log=logger)
 
 
 def idu_login_lock() -> FileLock:
@@ -92,8 +101,10 @@ def _read_state() -> dict:
 
 
 def _write_state(state: dict) -> None:
+    # Atomic (guide 11b, P18): a reader in the other worker never sees a
+    # partial file, which `_read_state` would take as "no OTP sent yet".
     try:
-        _OTP_STATE_PATH.write_text(json.dumps(state), encoding="utf-8")
+        atomic_write_json(_OTP_STATE_PATH, state)
     except Exception:
         logger.warning("Could not persist OTP state file", exc_info=True)
 
@@ -131,3 +142,80 @@ def seconds_since_last_otp() -> float:
     if not last_sent:
         return float("inf")
     return time.time() - last_sent
+
+
+# ── A failed login stops new logins for a while ──────────────────────────────
+#
+# ⚠️ WHY (2026-11-13). The saved session expired overnight; at 06:23 the first
+# search logged in, clicked "Send OTP", and the code never reached the inbox.
+# Every search then logged in AGAIN and asked for ANOTHER code -- 101 code
+# requests in under five hours, each search holding the login lock for 2+
+# minutes while it waited, so every IDU (and EIIR, starved of threads) ran into
+# nginx's 300s timeout. The account-lock risk this module exists for, from the
+# other side.
+#
+# So a login that asked TraceSmart for a code and still failed is RECORDED
+# here (file-backed: both uvicorn workers see it), and for
+# LOGIN_FAILURE_COOLDOWN_SECONDS no new login is started: a search that needs
+# one answers at once with why (`login_blocked`), instead of asking for yet
+# another code. A successful login clears it. A failure BEFORE any code was
+# requested (the login page did not load) is not recorded -- it cost no code,
+# and the next search may well get through.
+
+#: How long one failed login stops new ones. Configurable via env.
+#: RR6: validated as above; 0 (no cooldown) is not accepted.
+LOGIN_FAILURE_COOLDOWN_SETTING = IntSetting("IDU_LOGIN_FAILURE_COOLDOWN_SECONDS", 900, 60, 86400, "seconds")
+LOGIN_FAILURE_COOLDOWN_SECONDS = env_int(LOGIN_FAILURE_COOLDOWN_SETTING, log=logger)
+
+
+class LoginFailedError(RuntimeError):
+    """A login that got as far as asking for a one-time code, and failed.
+    Not retried within the same search: every retry asks for another code."""
+
+
+class LoginBlockedError(RuntimeError):
+    """A recent failed login (`mark_login_failed`) stops this one starting."""
+
+
+def mark_login_failed(reason: str) -> None:
+    """Record a failed login, starting LOGIN_FAILURE_COOLDOWN_SECONDS.
+    Callers hold :func:`idu_login_lock` (the state file is read-modify-write)."""
+    state = _read_state()
+    state["login_failed_at"] = time.time()
+    state["login_failed_reason"] = str(reason or "the login failed")[:200]
+    _write_state(state)
+    logger.error(
+        "[OTPGuard] TraceSmart login failed (%s) — no new login for %ds, so no "
+        "more one-time codes are requested meanwhile.",
+        state["login_failed_reason"], LOGIN_FAILURE_COOLDOWN_SECONDS,
+    )
+
+
+def clear_login_failure() -> None:
+    """A login succeeded: searches may log in again whenever they need to."""
+    state = _read_state()
+    if state.pop("login_failed_at", None) is not None:
+        state.pop("login_failed_reason", None)
+        _write_state(state)
+
+
+def login_blocked() -> str | None:
+    """While a recent failed login blocks new ones, the message a search
+    answers with -- the reason and when the next login may be tried. Else None."""
+    state = _read_state()
+    failed_at = state.get("login_failed_at")
+    if not failed_at:
+        return None
+    left = LOGIN_FAILURE_COOLDOWN_SECONDS - (time.time() - failed_at)
+    if left <= 0:
+        return None
+    minutes = max(1, -(-int(left) // 60))      # whole minutes, rounded up
+    reason = state.get("login_failed_reason") or "the login failed"
+    # ⚠️ ADVISORS READ THIS: CAT's IDU window shows it as it is. What they can
+    # do (tell someone, don't keep re-running) first; the cause for whoever fixes it.
+    return (
+        f"TraceSmart login needs attention, so IDU checks are paused for "
+        f"{minutes} more minute{'s' if minutes != 1 else ''}. Please let the CAT "
+        f"team know — running it again before then will not help. "
+        f"(Cause: {reason}.)"
+    )

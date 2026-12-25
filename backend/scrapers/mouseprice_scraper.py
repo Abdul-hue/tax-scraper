@@ -25,11 +25,18 @@ if str(backend_dir) not in sys.path:
     sys.path.append(str(backend_dir))
 
 from app.core.s3 import upload_screenshot_to_s3_sync
+from scrapers.common.naming import evidence_name
+from app.core.log_privacy import url_for_log
+from scrapers.common.cleanup import close_quietly_on_error
 from playwright_stealth import Stealth
 
 # ── CONFIGURATION & LOGGING ──────────────────────────────────────────────────
 
 logger = logging.getLogger(__name__)
+
+# Batch 3 (§C.15.9, 3a-2).
+MSG_PAGE_UNREADABLE = ("Mouseprice page could not be read: none of the sales figures were found "
+                       "(the page may be a bot check)")
 
 # ── CUSTOM EXCEPTIONS ────────────────────────────────────────────────────────
 
@@ -114,14 +121,15 @@ class MousePriceScraper:
 
         proxies = []
         with open(self.proxy_file, "r", encoding="utf-8") as f:
-            for line in f:
+            for line_no, line in enumerate(f, 1):
                 line = line.strip()
                 if not line or line.startswith("#"):
                     continue
                 
                 parts = line.split(":")
                 if len(parts) != 4:
-                    logger.warning(f"Skipping invalid proxy line: {line}")
+                    # Never log the line itself: it can hold the proxy user and password (S1).
+                    logger.warning("Skipping invalid proxy line %d: expected host:port:user:password", line_no)
                     continue
                 
                 host, port, user, password = parts
@@ -228,23 +236,26 @@ class MousePriceScraper:
         """
         from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
 
-        logger.info("🚀 Initiating Direct Playwright fetch (No Proxy) to bypass persistent blocks: %s", url)
+        logger.info("🚀 Initiating Direct Playwright fetch (No Proxy) to bypass persistent blocks: %s", url_for_log(url))
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=self.headless)
-            context = browser.new_context(
-                user_agent=self.ua.random,
-                viewport={"width": 1280, "height": 900},
-                locale="en-GB",
-                ignore_https_errors=True,
-                extra_http_headers={
-                    "Accept-Language": "en-GB,en;q=0.9",
-                    "DNT": "1",
-                }
-            )
-            page = context.new_page()
-            # FIXED: Apply stealth to bypass bot detection (Anubis, etc.)
-            Stealth().apply_stealth_sync(page)
+            # Any failure after the launch closes the browser and the original
+            # error carries on (Stage 11f); after a success it is closed as before.
             try:
+                context = browser.new_context(
+                    user_agent=self.ua.random,
+                    viewport={"width": 1280, "height": 900},
+                    locale="en-GB",
+                    ignore_https_errors=True,
+                    extra_http_headers={
+                        "Accept-Language": "en-GB,en;q=0.9",
+                        "DNT": "1",
+                    }
+                )
+                page = context.new_page()
+                # FIXED: Apply stealth to bypass bot detection (Anubis, etc.)
+                Stealth().apply_stealth_sync(page)
+
                 # Step 1: Warm up on the homepage first (mimics a real user)
                 if url != self.base_url:
                     logger.info("🏠 Warming up on homepage to mimic human behavior: %s", self.base_url)
@@ -266,7 +277,7 @@ class MousePriceScraper:
                         logger.warning("Homepage warmup failed (non-fatal): %s", warmup_err)
 
                 # Step 2: Navigate to the actual target URL
-                logger.info("🎯 Navigating to target property page: %s", url)
+                logger.info("🎯 Navigating to target property page: %s", url_for_log(url))
                 page.goto(url, wait_until="domcontentloaded", timeout=self.request_timeout * 1000)
                 try:
                     page.wait_for_load_state("networkidle", timeout=20000)
@@ -279,7 +290,8 @@ class MousePriceScraper:
                     cleared = self._wait_for_anubis_to_clear(page, timeout_ms=60000)  # FIXED: 60s timeout
                     if cleared:  # FIXED: human-like pause after challenge clears
                         page.wait_for_timeout(random.randint(1500, 3000))
-                    content = page.content()
+                    # (16a) No page.content() here: it was always replaced by the
+                    # read below, taken after the chart wait.
 
                 # FIXED: confirm real data SVGs are present after Anubis has cleared
                 try:
@@ -289,9 +301,11 @@ class MousePriceScraper:
                     logger.warning("⚠️  SVG charts not found — page may be partial.")
 
                 content = page.content()
-                return content
-            finally:
-                browser.close()
+            except BaseException:
+                close_quietly_on_error(browser, "browser", logger)
+                raise
+            browser.close()
+            return content
 
 
     def _do_fetch_with_proxy(self, url: str) -> str:
@@ -329,17 +343,20 @@ class MousePriceScraper:
 
             with sync_playwright() as p:
                 browser = p.chromium.launch(headless=self.headless)
-                context = browser.new_context(
-                    proxy=pw_proxy,  # type: ignore
-                    user_agent=self.ua.random,
-                    viewport={"width": 1280, "height": 900},
-                    ignore_https_errors=True
-                )
-                page = context.new_page()
-                # FIXED: Apply stealth to bypass bot detection
-                Stealth().apply_stealth_sync(page)
+                # Any failure after the launch closes the browser and the original
+                # error carries on (Stage 11f); after a success it is closed as before.
                 try:
-                    logger.info("🌐 [Proxy %s] Navigating to %s", proxy_dict['_label'], url)
+                    context = browser.new_context(
+                        proxy=pw_proxy,  # type: ignore
+                        user_agent=self.ua.random,
+                        viewport={"width": 1280, "height": 900},
+                        ignore_https_errors=True
+                    )
+                    page = context.new_page()
+                    # FIXED: Apply stealth to bypass bot detection
+                    Stealth().apply_stealth_sync(page)
+
+                    logger.info("🌐 [Proxy %s] Navigating to %s", proxy_dict['_label'], url_for_log(url))
                     try:
                         response = page.goto(
                             url, wait_until="domcontentloaded",
@@ -382,9 +399,11 @@ class MousePriceScraper:
                     if "cf-browser-verification" in content.lower():
                         raise ProxyFailedError("Cloudflare JS challenge via proxy")
 
-                    return content
-                finally:
-                    browser.close()
+                except BaseException:
+                    close_quietly_on_error(browser, "browser", logger)
+                    raise
+                browser.close()
+                return content
 
         return _do_fetch()
 
@@ -395,7 +414,7 @@ class MousePriceScraper:
         """
         if not self.proxy_pool:
             # FIXED: No proxies configured — go direct immediately (was: try proxies first)
-            logger.info("📡 Direct mode: fetching %s", url)
+            logger.info("📡 Direct mode: fetching %s", url_for_log(url))
             return self._fetch_direct_playwright(url)
         else:
             # FIXED: Proxy mode — try proxies with retry, fall back to direct on total failure
@@ -410,14 +429,14 @@ class MousePriceScraper:
 
     def save_html(self, html_content: str, label: str) -> Path:
         """Saves HTML content to the output directory."""
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        filename = f"{label}_{timestamp}.html"
+        filename = evidence_name(label, ".html")
         file_path = self.output_dir / filename
         
         with open(file_path, "w", encoding="utf-8") as f:
             f.write(html_content)
         
-        logger.info(f"💾 HTML content persisted to local cache: {file_path}")
+        # RR4: the file name holds the postcode -- the folder only.
+        logger.info("💾 HTML content persisted to local cache in %s", file_path.parent)
         return file_path
 
     def _save_screenshot(self, html_file_path: Path, label: str) -> Optional[str]:
@@ -429,21 +448,27 @@ class MousePriceScraper:
         try:
             from playwright.sync_api import sync_playwright
 
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            screenshot_name = f"mouseprice_{label}_{timestamp}.png"
+            screenshot_name = evidence_name(f"mouseprice_{label}", ".png")
 
             # Render the local HTML file (no network, no Cloudflare)
             file_url = html_file_path.resolve().as_uri()
 
             with sync_playwright() as p:
                 browser = p.chromium.launch(headless=self.headless)
-                page = browser.new_page(viewport={"width": 1280, "height": 900})
-                page.goto(file_url, wait_until="domcontentloaded")
-                screenshot_bytes = page.screenshot(full_page=False)
+                # Closed on every path (Stage 11f); before, a failure here
+                # skipped browser.close().
+                try:
+                    page = browser.new_page(viewport={"width": 1280, "height": 900})
+                    page.goto(file_url, wait_until="domcontentloaded")
+                    screenshot_bytes = page.screenshot(full_page=False)
+                except BaseException:
+                    close_quietly_on_error(browser, "browser", logger)
+                    raise
                 browser.close()
 
             screenshot_url = upload_screenshot_to_s3_sync(screenshot_bytes, screenshot_name)
-            logger.info("📸 Page screenshot captured and uploaded to S3: %s", screenshot_url)
+            # RR4: the screenshot name holds the postcode -- where it went only.
+            logger.info("📸 Page screenshot captured and uploaded: %s", url_for_log(screenshot_url))
             return screenshot_url
 
         except Exception as e:
@@ -602,7 +627,7 @@ class MousePriceScraper:
         encoded_pc = clean_pc.replace(" ", "+")
         url = f"{self.base_url}/house-prices/{encoded_pc}/"
         
-        logger.info(f"🔍 Scraping postcode: {postcode}")
+        logger.info("🔍 Scraping a postcode summary")  # RR4: never the postcode
         try:
             html_content = self.fetch_page(url)
             soup = BeautifulSoup(html_content, "html.parser")
@@ -616,7 +641,7 @@ class MousePriceScraper:
             no_results, no_results_reason = self._detect_no_results(soup)
 
             if no_results:
-                logger.warning(f"⚠️  No results for {postcode}: {no_results_reason}")
+                logger.warning("⚠️  No results for the postcode: %s", no_results_reason)
                 return {
                     "postcode": postcode,
                     "number_of_sales": "N/A",
@@ -632,7 +657,7 @@ class MousePriceScraper:
 
             summary = self.parse_postcode_summary(soup)
 
-            return {
+            result = {
                 "postcode": postcode,
                 "number_of_sales": summary["number_of_sales"],
                 "average_price": summary["average_price"],
@@ -644,10 +669,17 @@ class MousePriceScraper:
                 "html_file": str(html_file),
                 "screenshot_url": screenshot_url,
             }
+            # Batch 3 (Q31 item 2): a page read with none of the figures (e.g. a
+            # bot check that never cleared) is an error, not a silent result.
+            # Partial figures and `no_results` are unchanged (Q32-8, Q32-9).
+            if not summary["parse_success"]:
+                result["error"] = MSG_PAGE_UNREADABLE
+            return result
         except Exception as e:
             import traceback
             err_msg = f"Error scraping postcode {postcode}: {str(e)}"
-            logger.error(f"❌ {err_msg}\n{traceback.format_exc()}")
+            # RR4: err_msg (returned) holds the postcode; the log line does not.
+            logger.error("❌ Error scraping a postcode summary: %s\n%s", e, traceback.format_exc())
             return {
                 "postcode": postcode,
                 "error": str(e),

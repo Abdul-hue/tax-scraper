@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Optional
 
 from .models import PropertyValuation
+from ..common.naming import evidence_name
+from ..common.cleanup import close_quietly_on_error
 
 logger = logging.getLogger(__name__)
 
@@ -132,13 +134,14 @@ def render_evidence(r: PropertyValuation, headless: bool = True) -> Optional[str
                 page.set_content(build_evidence_html(r), wait_until="load")
                 png = page.screenshot(full_page=True)
             finally:
-                browser.close()
+                # A close error no longer replaces an earlier error (Stage 11f).
+                close_quietly_on_error(browser, "browser", logger)
     except Exception as e:
         logger.warning("PropertyData evidence screenshot failed (non-fatal): %s", e)
         return None
 
     slug = re.sub(r"[^A-Z0-9]", "", (r.postcode or r.uprn or "property").upper()) or "property"
-    name = f"propertydata_{slug}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+    name = evidence_name(f"propertydata_{slug}", ".png")
     try:
         from app.core.s3 import upload_screenshot_to_s3_sync
         return upload_screenshot_to_s3_sync(png, name)

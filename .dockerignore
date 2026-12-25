@@ -4,3 +4,41 @@ backend/certs/
 **/*.p12
 **/*.pem
 **/*.key
+
+# Never bake secrets into the image: the container gets them from
+# docker-compose's `env_file: ./backend/.env` at runtime (load_dotenv() with
+# no file is a no-op). Images built BEFORE this line still contain .env.
+backend/.env
+**/.env
+# RR3: every other .env variant too (.env.local, .env.production, .env.deploy
+# with the old deploy script's SSH details) ... except the committed template,
+# which holds no values. Last matching line wins, so the exception stays below.
+**/.env.*
+!backend/.env.example
+
+# Local-only build clutter.
+backend/venv/
+**/__pycache__/
+
+# Runtime data written by the app. In the container these paths are volumes
+# (output, downloads, chrome_profile) or created on demand (debug), and the
+# Dockerfile creates the folders it needs. Locally they hold saved logins
+# (IDU / Rightmove / LR / Parkers sessions), which must not reach an image.
+backend/output/
+backend/downloads/
+backend/chrome_profile/
+backend/debug/
+
+# RR3: evidence the app saved locally (screenshots, PDFs). Nothing in it is
+# tracked or read at start-up: the Dockerfile and main.py create the folders,
+# and docker-compose mounts a volume on /app/static/screenshots.
+backend/static/
+
+# RR3: the frontend stage runs its own `npm install` and `npm run build`. A local
+# node_modules (Windows binaries) copied by `COPY frontend/ ./` would replace
+# the one just installed, and a local dist is rebuilt anyway.
+frontend/node_modules/
+frontend/dist/
+
+# Deliberately NOT excluded: *proxies.txt. The image's scrapers read the proxy
+# list from backend/ (PROXY_FILE_PATH); excluding it is a separate decision.

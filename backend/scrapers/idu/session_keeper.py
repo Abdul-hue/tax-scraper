@@ -26,12 +26,18 @@ import time
 import os
 from pathlib import Path
 
+from ..common.env_settings import IntSetting, env_int
+
 logger = logging.getLogger(__name__)
 
 
 
-PING_INTERVAL_SECONDS = int(os.getenv("IDU_PING_INTERVAL_MINUTES", "25")) * 60
-SESSION_ACTIVE_WINDOW_SECONDS = int(os.getenv("IDU_SESSION_WINDOW_HOURS", "2")) * 3600
+# RR6: validated (scrapers/common/env_settings.py) -- an invalid value logs one
+# configuration ERROR and gives the default; it never stops this module importing.
+PING_INTERVAL_SETTING = IntSetting("IDU_PING_INTERVAL_MINUTES", 25, 1, 120, "minutes")
+SESSION_WINDOW_SETTING = IntSetting("IDU_SESSION_WINDOW_HOURS", 2, 1, 24, "hours")
+PING_INTERVAL_SECONDS = env_int(PING_INTERVAL_SETTING, log=logger) * 60
+SESSION_ACTIVE_WINDOW_SECONDS = env_int(SESSION_WINDOW_SETTING, log=logger) * 3600
 
 _last_activity: float = 0.0           # unix timestamp of last search()
 
@@ -163,6 +169,13 @@ def _do_refresh(username: str, password: str, session_file: str) -> bool:
                     logger.info("[SessionKeeper] Session still valid — no refresh needed.")
                     return True
 
+                # A recent failed login pauses new ones (`otp_guard.login_blocked`,
+                # 2026-11-13) -- the keeper's too, or it asks for more codes.
+                blocked = otp_guard.login_blocked()
+                if blocked:
+                    logger.warning("[SessionKeeper] Not re-logging in: %s", blocked)
+                    return False
+
                 logger.info("[SessionKeeper] Session expired or missing — re-logging in...")
                 session_mod.delete_session(session_file)
 
@@ -176,7 +189,13 @@ def _do_refresh(username: str, password: str, session_file: str) -> bool:
                 # Step 3 — Send OTP button (cooldown-guarded — see otp_guard.py)
                 try:
                     otp_send_btn = page.locator('[data-testid="otp-send"]')
-                    if otp_send_btn.is_visible(timeout=4000):
+                    # `wait_for`: `is_visible` ignores its timeout (see scraper.py).
+                    try:
+                        otp_send_btn.wait_for(state="visible", timeout=5000)
+                        send_shown = True
+                    except Exception:
+                        send_shown = False
+                    if send_shown:
                         if otp_guard.otp_send_allowed():
                             otp_trigger_time = time.time()
                             logger.info("[SessionKeeper] Clicking 'Send OTP' button...")
@@ -210,9 +229,12 @@ def _do_refresh(username: str, password: str, session_file: str) -> bool:
                     )
                     if not otp:
                         logger.error("[SessionKeeper] OTP not received from email — refresh failed.")
+                        otp_guard.mark_login_failed(
+                            "the one-time code email was not found in the code mailbox "
+                            "within 120 seconds (OTP not received)")
                         return False
 
-                    logger.info("[SessionKeeper] Injecting OTP: %s", otp)
+                    logger.info("[SessionKeeper] Injecting the emailed one-time code (%d digits)", len(otp))
                     page.fill('[data-testid="otp-code"]', otp)
                     page.click('[data-testid="otp-submit"]')
                     page.wait_for_load_state("networkidle", timeout=30000)
@@ -221,8 +243,9 @@ def _do_refresh(username: str, password: str, session_file: str) -> bool:
                 if "/mfa/" in page.url or "/sso/" in page.url:
                     logger.warning("[SessionKeeper] Still on MFA/SSO page after OTP: %s", page.url)
                     try:
-                        html_preview = page.content()[:2000]
-                        logger.warning("[SessionKeeper] MFA page HTML preview:\n%s", html_preview)
+                        # RR4: the page HTML is never logged (it can hold the account's details).
+                        logger.warning("[SessionKeeper] MFA page HTML: %d characters (not logged)",
+                                       len(page.content()))
                         # Log all visible buttons and submit inputs
                         buttons = page.locator("button, input[type=submit]").all()
                         for btn in buttons:
@@ -264,10 +287,10 @@ def _do_refresh(username: str, password: str, session_file: str) -> bool:
                     if "/mfa/" in page.url or "/sso/" in page.url:
                         logger.error(
                             "[SessionKeeper] STILL on MFA/SSO page after handler. "
-                            "URL: %s | Title: %s | HTML: %s",
+                            "URL: %s | Title: %s | HTML: %d characters (not logged)",
                             page.url,
                             page.title(),
-                            page.content()[:2000],
+                            len(page.content()),
                         )
 
                 # Step 5b — Handle concurrent-session conflict page
@@ -292,9 +315,14 @@ def _do_refresh(username: str, password: str, session_file: str) -> bool:
                         "[SessionKeeper] Dashboard not found after login. URL: %s — %s",
                         page.url, e,
                     )
+                    if otp_needed:
+                        otp_guard.mark_login_failed(
+                            "the login did not reach the TraceSmart dashboard after the "
+                            "one-time code")
                     return False
 
                 # Step 7 — Save fresh session
+                otp_guard.clear_login_failure()
                 session_mod.save_session(context, session_file)
                 logger.info("[SessionKeeper] Session refreshed and saved successfully.")
                 return True

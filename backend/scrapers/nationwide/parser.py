@@ -1,4 +1,11 @@
+import re
+
 from .models import NationwideResult
+
+# Batch 3 (§C.15.9, 3a-4, Q32-11): the percentage change is the figure callers
+# use, so a result without one is incomplete. Signs: "+", "-" or "\u2212".
+MSG_NO_PERCENTAGE = "Nationwide showed incomplete figures: no percentage change was read"
+_PERCENT = re.compile(r"[-+\u2212]?\d+(?:\.\d+)?\s*%")
 
 
 def parse_results(dts, dds, description: str) -> NationwideResult:
@@ -15,6 +22,8 @@ def parse_results(dts, dds, description: str) -> NationwideResult:
     error = None
     if not (from_label or to_label or percentage_change):
         error = "No results found"
+    elif not _PERCENT.search(percentage_change):
+        error = MSG_NO_PERCENTAGE
 
     return NationwideResult(
         from_label=from_label,

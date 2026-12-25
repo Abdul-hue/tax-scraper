@@ -13,10 +13,26 @@ from .models import IDUConfig, IDUResult, PEPEntry
 from . import session as session_mod
 from . import parser as parser_mod
 from ..common.browser import get_browser_args
+from ..common.naming import evidence_name, unique_stamp
 from .address_match import NoAddressMatchError, match_address_link
 from . import otp_guard
 
 logger = logging.getLogger(__name__)
+
+#: Failures `IDUScraper.search` answers at once rather than retrying: the
+#: same data gives the same answer, or a retry would ask for another code.
+_NOT_RETRIED = (NoAddressMatchError, otp_guard.LoginFailedError, otp_guard.LoginBlockedError)
+
+
+def _file_identity(path) -> tuple | None:
+    """(inode, mtime_ns, size) of ``path``, or None if it is missing. A session
+    file is only ever replaced whole (atomic ``save_session``), so a new save
+    always changes this."""
+    try:
+        st = Path(path).stat()
+    except OSError:
+        return None
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
 
 
 class IDUScraper:
@@ -58,19 +74,30 @@ class IDUScraper:
         else:
             self.headless = headless
 
+        self.browser = None
+        self.context = None
+        self.page = None
         self.playwright = sync_playwright().start()
-        self.browser = self.playwright.chromium.launch(
-            headless=self.headless,
-            slow_mo=self.slow_mo_ms,
-            args=get_browser_args()
-        )
-        self.context: BrowserContext = self.browser.new_context(
-            viewport={"width": 1280, "height": 800},
-            user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
-                        " AppleWebKit/537.36 (KHTML, like Gecko)"
-                        " Chrome/114.0.0.0 Safari/537.36"),
-        )
-        self.page: Page = self.context.new_page()
+        try:
+            self.browser = self.playwright.chromium.launch(
+                headless=self.headless,
+                slow_mo=self.slow_mo_ms,
+                args=get_browser_args()
+            )
+            self.context: BrowserContext = self.browser.new_context(
+                viewport={"width": 1280, "height": 800},
+                user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+                            " AppleWebKit/537.36 (KHTML, like Gecko)"
+                            " Chrome/114.0.0.0 Safari/537.36"),
+            )
+            self.page: Page = self.context.new_page()
+        except BaseException:
+            # A partial start (guide 11f, L9): close what was opened and stop
+            # Playwright, or the browser lives on and this worker thread can
+            # never start Playwright again. `close` ignores what was not opened
+            # (None.close() raises, and every step of `close` catches).
+            self.close()
+            raise
 
     def _ensure_logged_in(self) -> None:
         try:
@@ -79,15 +106,19 @@ class IDUScraper:
             # that avoids login + OTP on every run.
             # ----------------------------------------------------------------
             loaded = session_mod.load_session(self.context, self.session_file)
+            stale_file = None
             if loaded:
                 if session_mod.is_session_valid(self.page):
                     logger.info("Session restored from file — skipping login entirely")
                     return
                 else:
-                    # Session file exists but is expired/invalid — remove it so
-                    # a fresh login produces a clean new file.
-                    logger.info("Saved session is invalid or expired — deleting and re-logging in")
-                    session_mod.delete_session(self.session_file)
+                    # Session file exists but is expired/invalid. It is NOT
+                    # deleted here, outside the login lock (guide 11b, Q7):
+                    # another worker may have just saved a fresh session in its
+                    # place. Remember which file was found invalid; it is
+                    # deleted below, under the lock, only if it is still that file.
+                    logger.info("Saved session is invalid or expired — re-logging in")
+                    stale_file = _file_identity(self.session_file)
 
             # ----------------------------------------------------------------
             # Full login flow (only runs when no valid session exists).
@@ -100,11 +131,19 @@ class IDUScraper:
             # account lock. The lock serializes login across every worker
             # (and every process on the box), not just threads in this one.
             # ----------------------------------------------------------------
+            # A recent failed login: answer now, before queueing for the lock
+            # (`otp_guard.login_blocked`, 2026-11-13).
+            self._refuse_if_login_blocked()
             with otp_guard.idu_login_lock():
                 # Double-checked: another process may have logged in and
                 # saved a fresh session while we were waiting for the lock.
                 # Re-check before doing a full login of our own.
-                if session_mod.load_session(self.context, self.session_file):
+                if stale_file is not None and _file_identity(self.session_file) == stale_file:
+                    # Unchanged since this run found it invalid: nobody saved a
+                    # new session, so delete it (now under the lock) without a
+                    # second validity check -- as fast as before this change.
+                    session_mod.delete_session(self.session_file)
+                elif session_mod.load_session(self.context, self.session_file):
                     if session_mod.is_session_valid(self.page):
                         logger.info(
                             "Session became valid while waiting for the login "
@@ -114,152 +153,17 @@ class IDUScraper:
                     else:
                         session_mod.delete_session(self.session_file)
 
-                # Step 1 — Go to login page
-                logger.info("Starting full login flow...")
-                self.page.goto("https://sso.tracesmart.co.uk/login/idu", timeout=30000)
-                self.page.wait_for_selector("#username", timeout=20000)
-                self.page.fill("#username", self.username)
-                self.page.fill("#password", self.password)
-                self.page.click('input[data-testid="sign-in"]')
-
-                # Step 2 — Handle "Send One Time Password" page
-                _otp_trigger_time = time.time()  # marks when OTP was triggered
+                # ⚠️ NO NEW LOGIN WHILE A RECENT ONE FAILED (2026-11-13), asked
+                # again under the lock: the other worker may have failed while
+                # this one waited. See `otp_guard.login_blocked`.
+                self._refuse_if_login_blocked()
+                self._code_requested = False
                 try:
-                    otp_send_btn = self.page.locator('[data-testid="otp-send"]')
-                    if otp_send_btn.is_visible(timeout=3000):
-                        if not otp_guard.otp_send_allowed():
-                            # An OTP was requested very recently — elsewhere,
-                            # or by an earlier attempt in this same task's
-                            # retry loop. We must NOT skip the click though:
-                            # this is a freshly-loaded page that has never
-                            # sent its own OTP, and Tracesmart only reveals
-                            # [data-testid="otp-code"] after *this* page
-                            # clicks "Send OTP" — skipping it here means the
-                            # wait below times out deterministically, every
-                            # time. Instead, wait out the rest of the
-                            # cooldown so we still respect the same minimum
-                            # spacing between real sends, then send from here.
-                            wait_for = otp_guard.OTP_MIN_INTERVAL_SECONDS - otp_guard.seconds_since_last_otp()
-                            if wait_for > 0:
-                                logger.info(
-                                    "OTP cooldown active — waiting %.0fs before sending "
-                                    "from this page...", wait_for,
-                                )
-                                time.sleep(wait_for)
-                        logger.info("Clicking 'Send One Time Password' automatically...")
-                        _otp_trigger_time = time.time()
-                        otp_send_btn.click()
-                        otp_guard.mark_otp_sent()
-                        self.page.wait_for_load_state("networkidle", timeout=15000)
-                    else:
-                        logger.debug("OTP send button not found — may not be required")
-                except Exception:
-                    logger.debug("OTP send page not shown, continuing...")
-
-                # Step 3 — Handle OTP input (fully automated via email)
-                self.page.wait_for_selector('[data-testid="otp-code"]', timeout=10000)
-
-                from .otp_email import fetch_otp_from_email
-                logger.info("OTP field detected — auto-fetching from email...")
-                code = fetch_otp_from_email(
-                    poll_interval=5.0,
-                    timeout=120.0,
-                    since_timestamp=_otp_trigger_time,
-                )
-                if code:
-                    logger.info("Auto-injecting email OTP: %s", code)
-                    self.page.fill('[data-testid="otp-code"]', code)
-                    self.page.click('[data-testid="otp-submit"]')
-                    try:
-                        self.page.wait_for_load_state("networkidle", timeout=30000)
-                    except Exception:
-                        logger.debug("Network did not go idle after OTP submission, proceeding anyway")
-                else:
-                    raise RuntimeError(
-                        "OTP not received from email within timeout. "
-                        "Check OTP_EMAIL_* settings in .env and IMAP access on the account."
-                    )
-
-                # Step 4 — Handle /mfa/ intermediate page (device trust / additional MFA step)
-                if "/mfa/" in self.page.url or "/sso/" in self.page.url:
-                    logger.warning("[Scraper] Still on MFA/SSO page after OTP: %s", self.page.url)
-                    try:
-                        html_preview = self.page.content()[:2000]
-                        logger.warning("[Scraper] MFA page HTML preview:\n%s", html_preview)
-                        buttons = self.page.locator("button, input[type=submit]").all()
-                        for btn in buttons:
-                            try:
-                                logger.warning(
-                                    "[Scraper] Visible element: tag=%s text=%r visible=%s",
-                                    btn.evaluate("el => el.tagName"),
-                                    btn.inner_text() if btn.is_visible() else "(hidden)",
-                                    btn.is_visible(),
-                                )
-                            except Exception:
-                                pass
-                    except Exception as log_err:
-                        logger.warning("[Scraper] Could not log MFA page details: %s", log_err)
-
-                    mfa_handled = False
-                    try:
-                        for keyword in ["Continue", "Accept", "Confirm", "Proceed"]:
-                            btn = self.page.get_by_role("button", name=keyword)
-                            if btn.is_visible(timeout=3000):
-                                logger.info("[Scraper] Clicking MFA button: %s", keyword)
-                                btn.click()
-                                self.page.wait_for_load_state("networkidle", timeout=15000)
-                                mfa_handled = True
-                                break
-                        if not mfa_handled:
-                            any_btn = self.page.locator("button, input[type=submit]").first
-                            if any_btn.is_visible(timeout=3000):
-                                logger.info("[Scraper] Clicking first visible MFA element as fallback")
-                                any_btn.click()
-                                self.page.wait_for_load_state("networkidle", timeout=15000)
-                                mfa_handled = True
-                    except Exception as mfa_err:
-                        logger.warning("[Scraper] MFA handler error: %s", mfa_err)
-
-                    if "/mfa/" in self.page.url or "/sso/" in self.page.url:
-                        logger.error(
-                            "[Scraper] STILL on MFA/SSO page after handler. URL: %s | Title: %s",
-                            self.page.url,
-                            self.page.title(),
-                        )
-
-                # Step 4b — Handle conflict / concurrent-session page automatically
-                try:
-                    self.page.wait_for_selector('[data-testid="accept"]', timeout=8000)
-                    print("Conflict page detected — accepting automatically...")
-                    self.page.click('[data-testid="accept"]')
-                    self.page.wait_for_load_state("networkidle", timeout=15000)
-                except Exception:
-                    pass
-
-                # Step 5 — Verify we are now logged in
-                logger.info(f"Final login check at URL: {self.page.url}")
-                try:
-                    try:
-                        self.page.wait_for_load_state("networkidle", timeout=10000)
-                    except Exception:
-                        logger.debug("Network did not go idle during final login check, proceeding with indicator check")
-
-                    dashboard_indicator = self.page.locator("#hd-logout-button, .newSearch").or_(
-                        self.page.get_by_text("You are logged in")
-                    ).first
-                    dashboard_indicator.wait_for(state="visible", timeout=20000)
-                    logger.info("Dashboard detected successfully")
-                except Exception as e:
-                    try:
-                        logger.error(
-                            f"Dashboard detection failed. URL: {self.page.url}, "
-                            f"Title: {self.page.title()}"
-                        )
-                    except Exception:
-                        logger.error("Dashboard detection failed. Page was already closed.")
-                    raise RuntimeError(
-                        f"Login failed — dashboard not detected after MFA: {str(e)}"
-                    )
+                    self._full_login()
+                except Exception as exc:
+                    self._record_failed_login(exc)
+                    raise
+                otp_guard.clear_login_failure()
 
                 # ----------------------------------------------------------------
                 # Save session so ALL future runs skip login entirely
@@ -271,9 +175,202 @@ class IDUScraper:
                 )
                 return
 
+        except otp_guard.LoginBlockedError:
+            raise                   # already logged once, with why (`_refuse_if_login_blocked`)
         except Exception:
             logger.exception("Error during login flow")
             raise
+
+    def _refuse_if_login_blocked(self) -> None:
+        """Raise `otp_guard.LoginBlockedError` while a recent failed login
+        blocks new ones -- the search answers at once instead of asking
+        TraceSmart for another one-time code."""
+        blocked = otp_guard.login_blocked()
+        if blocked:
+            logger.warning("[Scraper] Not logging in: %s", blocked)
+            raise otp_guard.LoginBlockedError(blocked)
+
+    def _record_failed_login(self, exc: Exception) -> None:
+        """A login that failed AFTER asking for a one-time code stops new
+        logins for a while (`otp_guard.mark_login_failed`); one that failed
+        before (the login page did not load) cost no code and is not recorded."""
+        if not getattr(self, "_code_requested", False):
+            return
+        if isinstance(exc, otp_guard.LoginFailedError):
+            reason = str(exc)
+        else:
+            reason = f"the login failed after a one-time code was requested ({str(exc)[:120]})"
+        otp_guard.mark_login_failed(reason)
+
+    def _full_login(self) -> None:
+        """Steps 1-5 of a fresh login: credentials, the one-time code from
+        email, any MFA / conflict page, and the dashboard. Raises on failure;
+        sets `self._code_requested` once TraceSmart has been asked for a code.
+        Called only under `otp_guard.idu_login_lock()` (`_ensure_logged_in`)."""
+        # Step 1 — Go to login page
+        logger.info("Starting full login flow...")
+        self.page.goto("https://sso.tracesmart.co.uk/login/idu", timeout=30000)
+        self.page.wait_for_selector("#username", timeout=20000)
+        self.page.fill("#username", self.username)
+        self.page.fill("#password", self.password)
+        self.page.click('input[data-testid="sign-in"]')
+
+        # Step 2 — Handle "Send One Time Password" page
+        _otp_trigger_time = time.time()  # marks when OTP was triggered
+        try:
+            otp_send_btn = self.page.locator('[data-testid="otp-send"]')
+            # ⚠️ `wait_for`, NOT `is_visible(timeout=...)` (2026-11-13): in
+            # Playwright 1.44 `is_visible` ignores its timeout and answers at
+            # once, so a send page still loading read as "no button" and no
+            # code was ever requested.
+            try:
+                otp_send_btn.wait_for(state="visible", timeout=5000)
+                send_shown = True
+            except Exception:
+                send_shown = False
+            if send_shown:
+                if not otp_guard.otp_send_allowed():
+                    # An OTP was requested very recently — elsewhere,
+                    # or by an earlier attempt in this same task's
+                    # retry loop. We must NOT skip the click though:
+                    # this is a freshly-loaded page that has never
+                    # sent its own OTP, and Tracesmart only reveals
+                    # [data-testid="otp-code"] after *this* page
+                    # clicks "Send OTP" — skipping it here means the
+                    # wait below times out deterministically, every
+                    # time. Instead, wait out the rest of the
+                    # cooldown so we still respect the same minimum
+                    # spacing between real sends, then send from here.
+                    wait_for = otp_guard.OTP_MIN_INTERVAL_SECONDS - otp_guard.seconds_since_last_otp()
+                    if wait_for > 0:
+                        logger.info(
+                            "OTP cooldown active — waiting %.0fs before sending "
+                            "from this page...", wait_for,
+                        )
+                        time.sleep(wait_for)
+                logger.info("Clicking 'Send One Time Password' automatically...")
+                _otp_trigger_time = time.time()
+                otp_send_btn.click()
+                self._code_requested = True
+                otp_guard.mark_otp_sent()
+                self.page.wait_for_load_state("networkidle", timeout=15000)
+            else:
+                logger.debug("OTP send button not found — may not be required")
+        except Exception:
+            logger.debug("OTP send page not shown, continuing...")
+
+        # Step 3 — Handle OTP input (fully automated via email)
+        self.page.wait_for_selector('[data-testid="otp-code"]', timeout=10000)
+        # The code field is up: TraceSmart has sent (or is sending) a code.
+        self._code_requested = True
+
+        from .otp_email import fetch_otp_from_email
+        logger.info("OTP field detected — auto-fetching from email...")
+        code = fetch_otp_from_email(
+            poll_interval=5.0,
+            timeout=120.0,
+            since_timestamp=_otp_trigger_time,
+        )
+        if code:
+            # ⚠️ Never the code itself in the log (2026-11-13).
+            logger.info("Auto-injecting the emailed one-time code (%d digits)", len(code))
+            self.page.fill('[data-testid="otp-code"]', code)
+            self.page.click('[data-testid="otp-submit"]')
+            try:
+                self.page.wait_for_load_state("networkidle", timeout=30000)
+            except Exception:
+                logger.debug("Network did not go idle after OTP submission, proceeding anyway")
+        else:
+            # A LoginFailedError: not retried in this search, and it pauses
+            # new logins (`_record_failed_login`) -- each retry asked for
+            # another code (101 on 2026-11-13).
+            raise otp_guard.LoginFailedError(
+                "the one-time code email was not found in the code mailbox within "
+                "120 seconds (OTP not received)"
+            )
+
+        # Step 4 — Handle /mfa/ intermediate page (device trust / additional MFA step)
+        if "/mfa/" in self.page.url or "/sso/" in self.page.url:
+            logger.warning("[Scraper] Still on MFA/SSO page after OTP: %s", self.page.url)
+            try:
+                # RR4: the page HTML is never logged (it can hold the account's details).
+                logger.warning("[Scraper] MFA page HTML: %d characters (not logged)",
+                               len(self.page.content()))
+                buttons = self.page.locator("button, input[type=submit]").all()
+                for btn in buttons:
+                    try:
+                        logger.warning(
+                            "[Scraper] Visible element: tag=%s text=%r visible=%s",
+                            btn.evaluate("el => el.tagName"),
+                            btn.inner_text() if btn.is_visible() else "(hidden)",
+                            btn.is_visible(),
+                        )
+                    except Exception:
+                        pass
+            except Exception as log_err:
+                logger.warning("[Scraper] Could not log MFA page details: %s", log_err)
+
+            mfa_handled = False
+            try:
+                for keyword in ["Continue", "Accept", "Confirm", "Proceed"]:
+                    btn = self.page.get_by_role("button", name=keyword)
+                    if btn.is_visible(timeout=3000):
+                        logger.info("[Scraper] Clicking MFA button: %s", keyword)
+                        btn.click()
+                        self.page.wait_for_load_state("networkidle", timeout=15000)
+                        mfa_handled = True
+                        break
+                if not mfa_handled:
+                    any_btn = self.page.locator("button, input[type=submit]").first
+                    if any_btn.is_visible(timeout=3000):
+                        logger.info("[Scraper] Clicking first visible MFA element as fallback")
+                        any_btn.click()
+                        self.page.wait_for_load_state("networkidle", timeout=15000)
+                        mfa_handled = True
+            except Exception as mfa_err:
+                logger.warning("[Scraper] MFA handler error: %s", mfa_err)
+
+            if "/mfa/" in self.page.url or "/sso/" in self.page.url:
+                logger.error(
+                    "[Scraper] STILL on MFA/SSO page after handler. URL: %s | Title: %s",
+                    self.page.url,
+                    self.page.title(),
+                )
+
+        # Step 4b — Handle conflict / concurrent-session page automatically
+        try:
+            self.page.wait_for_selector('[data-testid="accept"]', timeout=8000)
+            print("Conflict page detected — accepting automatically...")
+            self.page.click('[data-testid="accept"]')
+            self.page.wait_for_load_state("networkidle", timeout=15000)
+        except Exception:
+            pass
+
+        # Step 5 — Verify we are now logged in
+        logger.info(f"Final login check at URL: {self.page.url}")
+        try:
+            try:
+                self.page.wait_for_load_state("networkidle", timeout=10000)
+            except Exception:
+                logger.debug("Network did not go idle during final login check, proceeding with indicator check")
+
+            dashboard_indicator = self.page.locator("#hd-logout-button, .newSearch").or_(
+                self.page.get_by_text("You are logged in")
+            ).first
+            dashboard_indicator.wait_for(state="visible", timeout=20000)
+            logger.info("Dashboard detected successfully")
+        except Exception as e:
+            try:
+                logger.error(
+                    f"Dashboard detection failed. URL: {self.page.url}, "
+                    f"Title: {self.page.title()}"
+                )
+            except Exception:
+                logger.error("Dashboard detection failed. Page was already closed.")
+            raise otp_guard.LoginFailedError(
+                f"the login did not reach the TraceSmart dashboard after the one-time "
+                f"code (Login failed — dashboard not detected after MFA: {str(e)[:120]})"
+            )
 
     def _click_address_match_link(self, house: str, postcode: str, street: str = "") -> None:
         """Find and click the correct address link in IDU's #addressmatch list.
@@ -295,7 +392,7 @@ class IDUScraper:
         # The street tells apart two addresses with the same house segment
         # (FLAT 7 in two buildings at one postcode) -- see match_address_link.
         best_idx, best_link = match_address_link(house, links, street=street)
-        logger.info("Address match: clicking link %d %r", best_idx, best_link["text"])
+        logger.info("Address match: clicking link %d of %d", best_idx, len(links))  # RR4: never the address
         self.page.locator("#addressmatch a").nth(best_idx).click()
 
         self.page.wait_for_selector("#confirm-yes", timeout=10000)
@@ -393,7 +490,7 @@ class IDUScraper:
                     body = Path(dl.path()).read_bytes()
                     if self._is_pdf(body):
                         return body
-                    logger.info("IDU PDF: download %r is not a PDF", dl.suggested_filename)
+                    logger.info("IDU PDF: a download is not a PDF")  # RR4: its name can hold the subject's name
                 except Exception as e:
                     logger.info("IDU PDF: could not read download: %s", e)
             for p in popups:
@@ -427,7 +524,9 @@ class IDUScraper:
         except Exception as e:
             logger.warning("IDU PDF: could not scan results page for PDF controls: %s", e)
             return None
-        logger.info("IDU PDF: %d candidate control(s) on results page: %s", len(candidates), candidates)
+        # RR4: counts only -- a control's text or link can hold the subject's details.
+        logger.info("IDU PDF: %d candidate control(s) on results page (%d mention a PDF)",
+                    len(candidates), sum(1 for c in candidates if c.get("mentions_pdf")))
 
         # A bare window.print() button only opens the browser print dialog.
         candidates = [
@@ -452,7 +551,7 @@ class IDUScraper:
             else:
                 continue
             if body:
-                logger.info("IDU PDF: captured report PDF (%d bytes) via %s", len(body), c)
+                logger.info("IDU PDF: captured report PDF (%d bytes) via candidate %s", len(body), c.get("idx"))
                 return body
 
         logger.warning("IDU PDF: no TraceSmart report PDF captured from results page %s", self.page.url)
@@ -693,8 +792,9 @@ class IDUScraper:
                 html = self.page.content()
 
                 # ── Step 6: Full-page screenshot ─────────────────────────────────
-                _ts = time.strftime("%Y%m%d_%H%M%S")
-                _ss_name = f"idu_{_ts}.png"
+                # Unique per run (Stage 2 helper): two runs in one second never
+                # share an S3 key.
+                _ss_name = evidence_name("idu", ".png")
                 screenshot_url = None
                 screenshot_bytes = None
                 try:
@@ -751,7 +851,7 @@ class IDUScraper:
                 pdf_url = None
                 pdf_bytes = self._capture_report_pdf()
                 if pdf_bytes:
-                    _pdf_name = f"IDU-{search_id}.pdf" if search_id else f"IDU-{_ts}.pdf"
+                    _pdf_name = f"IDU-{search_id}.pdf" if search_id else f"IDU-{unique_stamp()}.pdf"
                     try:
                         pdf_url = upload_screenshot_to_s3_sync(
                             pdf_bytes, _pdf_name, content_type="application/pdf"
@@ -788,17 +888,21 @@ class IDUScraper:
 
             except Exception as exc:  # per-attempt
                 logger.warning("Search attempt %s failed: %s", attempt, exc)
-                try:
-                    fail_ss = f"idu_fail_attempt_{attempt}_{time.strftime('%Y%m%d_%H%M%S')}.png"
-                    fail_bytes = self.page.screenshot(full_page=True)
-                    fail_url = upload_screenshot_to_s3_sync(fail_bytes, fail_ss)
-                    logger.info("Captured failure screenshot to S3: %s", fail_url)
-                except Exception as ss_err:
-                    logger.warning(f"Failed to capture error screenshot: {ss_err}")
+                # A paused login never opened a page: nothing to capture.
+                if not isinstance(exc, otp_guard.LoginBlockedError):
+                    try:
+                        fail_ss = evidence_name(f"idu_fail_attempt_{attempt}", ".png")
+                        fail_bytes = self.page.screenshot(full_page=True)
+                        fail_url = upload_screenshot_to_s3_sync(fail_bytes, fail_ss)
+                        logger.info("Captured failure screenshot to S3: %s", fail_url)
+                    except Exception as ss_err:
+                        logger.warning(f"Failed to capture error screenshot: {ss_err}")
                 last_exc = exc
                 # No address matching the case is the same on every attempt --
                 # retrying only delays the advisor's error by a minute a time.
-                if attempt < self.retry_limit and not isinstance(exc, NoAddressMatchError):
+                # ⚠️ Nor a failed or paused LOGIN (2026-11-13): each retry
+                # logged in again and asked TraceSmart for another one-time code.
+                if attempt < self.retry_limit and not isinstance(exc, _NOT_RETRIED):
                     backoff = 2 ** attempt
                     time.sleep(backoff)
                     continue
@@ -818,7 +922,7 @@ class IDUScraper:
         results = []
         total = len(configs)
         for i, cfg in enumerate(configs):
-            logger.info("Processing %d/%d: %s %s", i+1, total, cfg.forename, cfg.surname or "")
+            logger.info("Processing %d/%d", i+1, total)  # RR4: never the name
             res = self.search(cfg, screenshot=screenshot)
             results.append(res)
             time.sleep(2)

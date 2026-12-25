@@ -11,36 +11,31 @@ This document reflects the current backend routes and the way the existing React
 ## Common behavior
 
 ### Request format
-- All scraper inputs are passed as query parameters.
-- Even the `POST` routes currently use query parameters and send an empty body from the frontend.
+- Scraper inputs are passed as query parameters, including on `POST /scrapers/idu/start` and `POST /scrapers/idu/submit-otp`.
+- The one exception is `POST /scrapers/child-maintenance`, which reads a JSON body.
+- Query strings carry personal data (names, dates of birth, addresses). nginx's access log no longer records them, but its error log still does on an upstream error (open issue S2 in the performance guide). Do not send credentials as query parameters.
 
 ### Response format
 - Most scraper routes return JSON generated from scraper result models.
 - Screenshot and file links in responses are relative app paths such as `/api/files/screenshots/...` and `/api/files/landregistry/...`.
 
-### Error handling
-- `GET /scrapers/taxman`
-- `GET /scrapers/counciltax`
-- `GET /scrapers/parkers`
-- `GET /scrapers/nationwide`
-- `GET /scrapers/lps`
-- `GET /scrapers/landregistry`
-- `GET /scrapers/idu`
+### Error handling and HTTP status codes
+- **HTTP 200 for every scraper result, including failures.** The routes return their result through `scraper_response`, which always answers 200. A failure, a business state (Parkers `not_found`, Land Registry `no_results`) or an incomplete result carries a non-empty `error` field in the route's usual response shape. Callers must check `error`, never the status code alone.
+- **Busy results are also HTTP 200 with `error`**, in the route's usual shape, when the server's capacity limits are full or it is restarting. The texts are stable:
+  - `Service busy: too many requests are already waiting. Please retry.`
+  - `Service restarting. Please retry.`
+  - `Service busy: capacity control is unavailable on this server. Please retry later.`
+  - a timeout text naming the seconds waited for a browser or API slot.
 
-The routes above all pass through a shared wrapper:
-
-```json
-{
-  "rule": "if response.error is truthy -> HTTP 500, otherwise HTTP 200"
-}
-```
-
-That means business-state responses such as Parkers `not_found` also become non-2xx responses because `error` is populated.
+  Nothing was started or bought, so a busy request is safe to repeat. The Business Gateway's busy result has `code: "unreachable"`, `stage: ""`; the IDU API's has `code: "busy"`.
+- **HTTP 422** (FastAPI's `detail` list) when a required query parameter is missing or has the wrong type, before any scraper runs.
+- **HTTP 404** from the file routes when the file does not exist.
+- **HTTP 500** (`Internal Server Error`) only for an unexpected exception that escapes a route.
 
 ### Frontend response handling
 - The UI renders successful responses directly from `response.data`.
-- For most non-2xx failures, the UI shows `err.response?.data?.detail || err.message`.
-- Because scraper failures usually return an `error` field instead of FastAPI `detail`, the current UI often surfaces only the HTTP error unless the caller explicitly inspects the response body.
+- Scraper failures arrive with HTTP 200, so the UI receives them in `response.data` and its result panels show `result.error`.
+- Only a real non-2xx answer (422, 404, 500, or nginx's 502/504) reaches the UI's catch branch, which shows `err.response?.data?.detail || err.message`.
 - IDU OTP flow is different: it polls a status endpoint and branches on `processing`, `awaiting_otp`, `complete`, and `error`.
 
 ---
@@ -270,7 +265,7 @@ GET /api/scrapers/idu/result/<session_id>
     "message": "not_found"
   }
   ```
-- **Important behavior:** because `error` is set, this route is returned as HTTP 500 by the wrapper even for `not_found`
+- **Important behavior:** `not_found` is returned with HTTP 200, like every scraper result; check `error`
 - **Frontend uses:** `make`, `reg_plate`, `vehicle_full_name`, `vehicle_image`, `vehicle_details`, `prices`, `screenshot_url`
 
 ### 4. Nationwide house price index scraper
@@ -304,6 +299,70 @@ GET /api/scrapers/idu/result/<session_id>
   }
   ```
 - **Frontend uses:** `description`, `from_label`, `from_value`, `to_label`, `to_value`, `percentage_change`, `screenshot_url`
+
+### 4a. Rightmove instant valuation scraper
+- **Endpoint:** `/scrapers/rightmove`
+- **Method:** `GET`
+- **Query parameters:**
+  - `address` (`str`, required): full address, e.g. `15 Coatham Vale, Stockton-On-Tees, TS16 0RA`
+  - `postcode` (`str`, default `""`): only needed when `address` has no postcode
+- **How it works:** runs Rightmove's "How much is my house worth?" flow in Playwright
+  (postcode → address list → questionnaire → estimate). House/flat numbers must match
+  Rightmove's list exactly; if nothing matches, `error` is set and `candidates` lists
+  Rightmove's addresses for the postcode.
+- **Proxies:** uses `PROXY_FILE_PATH` (`host:port:user:password` lines, same file as Mouseprice).
+  Tries up to `RIGHTMOVE_PROXY_ATTEMPTS` (default 3) proxies, then direct unless
+  `RIGHTMOVE_DIRECT_FALLBACK=false`. `RIGHTMOVE_BROWSER_CHANNEL=chrome` uses installed Chrome.
+- **Sign-in required:** Rightmove only shows the estimate to signed-in users. The login is kept in
+  `output/rightmove/session.json` (override with `RIGHTMOVE_SESSION_FILE`; contains auth cookies,
+  gitignored) and refreshed after each successful run.
+  - Automatic: set `RIGHTMOVE_EMAIL` / `RIGHTMOVE_PASSWORD` in `.env`. When Rightmove asks, the
+    scraper signs in with them, saves the login and reuses it for every later search, signing in
+    again only when Rightmove logs it out. If Rightmove asks for a verification code, sign in by hand.
+  - Local (Windows) fallback: if automatic sign-in fails or isn't configured, a visible Chrome window opens; sign in within
+    3 minutes and the request completes with the estimate (`RIGHTMOVE_INTERACTIVE_LOGIN`, default
+    `true` on Windows, `false` elsewhere).
+  - Or sign in ahead of time: `venv\Scripts\python -m scrapers.rightmove.login` in `backend/`.
+  - Server: no screen, so `error` reports sign-in needed; copy `session.json` from a laptop.
+- **Headless:** always on; set `RIGHTMOVE_HEADLESS=false` to watch the browser while debugging
+  (the global `HEADLESS` setting does not affect this scraper).
+- **Success response:**
+  ```json
+  {
+    "scraped_at": "2026-12-01T12:00:00Z",
+    "query_address": "15 Coatham Vale, Stockton-On-Tees, TS16 0RA",
+    "postcode": "TS16 0RA",
+    "matched_address": "15, Coatham Vale, Stockton-on-tees TS16 0RA",
+    "details_url": "https://www.rightmove.co.uk/house-prices/details/5addb5a6-...",
+    "estimate": "£250,000",
+    "estimate_value": 250000,
+    "estimate_range": "£230k - £270k",
+    "estimate_low": 230000,
+    "estimate_high": 270000,
+    "estimate_updated": "01 Nov 2026",
+    "last_sold": "September 2021",
+    "change_since_last_sold": "+£30k",
+    "change_since_last_sold_pct": "+13.6%",
+    "change_vs_last_month": "-£5k",
+    "change_vs_last_month_pct": "-1.96%",
+    "sale_history": [
+      {"date": "22 Sep 2021", "price": "£220,000", "price_value": 220000, "property_type": "Detached", "tenure": "Freehold"}
+    ],
+    "candidates": [],
+    "proxy_used": "1.2.3.4:8080",
+    "screenshot_url": "https://...png",
+    "debug_html_path": null,
+    "error": null,
+    "success": true
+  }
+  ```
+- **When no estimate is parsed**, the page is saved to `backend/output/rightmove/<postcode>_<time>.html/.txt/.png`
+  and its path returned in `debug_html_path`, so the parser can be fixed against it.
+
+### 4b. Rightmove address list
+- **Endpoint:** `/scrapers/rightmove/addresses?postcode=TS16+0RA`
+- **Method:** `GET`
+- **Response:** `{"postcode": "...", "addresses": [{"address": "...", "details_url": "..."}], "error": null}`
 
 ### 4c. PropertyData property valuation (API, no browser)
 - **Endpoint:** `/scrapers/propertydata/valuation`
@@ -442,9 +501,8 @@ GET /api/scrapers/idu/result/<session_id>
 - **Endpoint:** `/scrapers/landregistry`
 - **Method:** `GET`
 - **Query parameters:**
-  - `username` (`str`, required)
-  - `password` (`str`, required)
   - `customer_reference` (`str`, required)
+  - `username`, `password` (`str`, optional; portal only). When omitted, the server's `LAND_REGISTRY_USERNAME` / `LAND_REGISTRY_PASSWORD` are used. CAT and the frontend never send them; do not, because query strings reach logs
   - `title_number` (`str`, default `""`)
   - `flat` (`str`, default `""`)
   - `house` (`str`, default `""`)
@@ -452,17 +510,22 @@ GET /api/scrapers/idu/result/<session_id>
   - `town` (`str`, default `""`)
   - `postcode` (`str`, default `""`)
   - `order_register` (`bool`, default `true`)
-  - `order_title_plan` (`bool`, default `true`)
-  - `method` (`str`, default `"portal"`): `portal` = browser automation of the HMLR portal; `gateway` = HMLR Business Gateway API (client certificate; `username`/`password` are ignored, credentials come from `LR_BG_*` / `LAND_REGISTRY_*` in `.env`)
+  - `order_title_plan` (`bool`): default `true` for the portal, `false` for the gateway (each copy is a separate fee)
+  - `method` (`str`, default `"portal"`): `portal` = browser automation of the HMLR portal (used by this repository's frontend); `gateway` = HMLR Business Gateway API (used by CAT; client certificate; `username`/`password` are ignored, credentials come from `LR_BG_*` / `LAND_REGISTRY_*` in `.env`)
+  - `message_id` (`str`, gateway only, default `""`): letters, digits and hyphens, at most 46. It names the order, so a reply that never arrived can be collected (`/poll`) or read back (`/result`) instead of ordering, and paying, again
 - **Lookup behavior:**
   - You can search directly by `title_number`.
   - If `title_number` is blank, the scraper uses the address fields.
+  - **Several titles:** neither method ever picks one. The gateway returns `code: "multiple_titles"` with `title_matches`. The portal stops before the order with `error` *"N titles match this search. Nothing was ordered. Run the search again with the title number of the correct property."* (or, when a title number was given, *"N titles match this search, although a title number was given. Nothing was ordered. Check the title in the HMLR portal before ordering."*).
+- **Portal non-success values of `error`:** `"no_results"` (no title found); *"Land Registry session ended before the search results (signed out, or signed in elsewhere). Nothing was ordered."*; the two several-title texts above; after the order was submitted, texts saying a document is missing or unreadable and that the order may have been charged (check the HMLR portal before ordering again); a busy text (see Error handling).
+- **Gateway `code` and `stage`** (gateway only): `code` is the machine-readable outcome, so a caller never has to parse `error`. The values are `ok`, `title_only`, `pending`, `multiple_titles`, `no_title`, `rejected`, `no_document`, `wrong_document`, `invalid`, `transport`, `fault`, `config`, `unexpected` and `unreachable` (busy: nothing sent, safe to repeat). `stage` is `"epd"` (the free address search), `"oc1"` (the charged order) or `"unknown"`. **`transport` with `stage: "unknown"` means the order may have been placed and charged: check the HMLR portal and never re-order on that answer.** The full definitions are in `backend/scrapers/landregistry_bg/service.py`.
 - **Business Gateway extras** (`method=gateway` only; same response keys as below, plus):
   - `source`: `"business_gateway"`; `bg_env`: `"test"` (bgtest stub, sample data) or `"live"`
   - `title_matches`: list of `{title_number, tenure, address, ...}`. If more than one, `error` says so and no copies are ordered; call again with the chosen `title_number`.
   - `pending`: `null`, or `{service, message_id, message, expected_response, hmlr_reference}` when Land Registry queued the request (out of hours / manual processing / paper by post). Collect it with the poll endpoint below.
   - `price` (actual fee, GBP) and `hmlr_reference`
-- **Poll a queued Business Gateway request:** `GET /scrapers/landregistry/poll?service=epd|oc1&message_id=...&customer_reference=...&title_number=...&order_register=true&order_title_plan=true`. Returns the same shape as above.
+- **Poll a queued Business Gateway request:** `GET /scrapers/landregistry/poll?service=epd|oc1&message_id=...&customer_reference=...&title_number=...&order_register=true&order_title_plan=false` (`order_title_plan` defaults to `false`). Collecting costs nothing, but an EPD reply naming exactly one title goes on to order its copy (a new OC1 id in `message_ids`). Returns the same shape as above. Do not poll an order whose outcome is `transport`/`unknown`: it can overwrite the stored result.
+- **Read a stored gateway outcome:** `GET /scrapers/landregistry/result?message_id=...` returns the stored result of a gateway order placed with that `message_id`, in the same shape, for a caller that gave up waiting. It sends nothing to HMLR. `code: "in_progress"` while the order runs. If no readable record exists for a valid id, the answer is `code: "transport"`, `stage: "unknown"`, because a missing record never proves that nothing was ordered. `code: "not_found"` is only for an empty or malformed id.
 - **Success response:**
   ```json
   {
@@ -535,6 +598,24 @@ GET /api/scrapers/idu/result/<session_id>
   - optional: `dd`, `mm`, `yyyy`, `gender`, `middlename`, `reference`
   - optional address fields: `house`, `street`, `town`, `postcode`
   - optional contact fields: `email`, `email2`, `mobile`, `mobile2`, `landline`, `landline2`
+  - optional `method`: `scraper` (browser automation of TraceSmart) or `api` (LexisNexis IDU REST v1 with
+    the server's `IDU_API_CLIENT_ID` / `IDU_API_CLIENT_SECRET`, no browser; `username` / `password` are ignored,
+    and so are the email and phone fields, which no check in the search uses). Without `method` -- how
+    CAT calls this route -- the server's `IDU_DEFAULT_METHOD` decides, which defaults to `scraper`. Any
+    other value answers `{"status": "error", "error": "...", "code": "invalid"}` without searching.
+- **`method=api` response:** the same keys as below, plus `source: "idu_api"` and a machine-readable `code`:
+  `ok`, `invalid` (search parameters), `not_configured` (`IDU_API_CLIENT_ID` / `IDU_API_CLIENT_SECRET` /
+  `IDU_API_ENDUSER_AGREEMENT` missing, or another `IDU_API_*` setting wrong), `incomplete` (the report came back
+  but a data provider failed or a check is missing: fields filled in, `error` says why it cannot be relied on),
+  `no_match` (none of the checks ran: IDU could not match the details to one person), `failed` (the provider marked the report FAILED), `auth` (credentials or token refused), `rate_limited`,
+  `rejected` (other 4xx, with the provider's error codes, e.g. `1153` "report action is not enabled for your user"),
+  `server` (5xx, not repeated), `timeout`, `transport`, `malformed` (unreadable or wrong-typed fields), `unexpected`.
+  Every `code` but `ok` sets `error`; once a report exists, `error` names its id so it can be looked up in IDU
+  rather than searched again (each search is a paid report). `search_id` is the IDU report id; `verdict` / `score`
+  are blank unless `IDU_API_SCORECARD_ID` is set. No `screenshot_url` and no `pdf_url`: the API has no PDF for
+  these reports. `summary_items` use the scraper's labels (`Electoral Roll`, `Tracesmart Register`,
+  `Telephone Directory`, `DOB Verification`, `Credit Active`, `Mortality`, `Gone Away`, `PEP & Sanctions`, `CCJ`,
+  `Insolvency`, `Company Director`, `Address Verified`).
 - **Actual response shape from `to_dict()`:**
   ```json
   {
@@ -671,6 +752,34 @@ GET /api/scrapers/idu/result/<session_id>
   ```
 
 ---
+
+### 11. EIIR (Individual Insolvency Register) search
+- **Endpoint:** `/scrapers/eiir`
+- **Method:** `GET`
+- **Query parameters:**
+  - `forename`, `surname` (`str`, default `""`): joined into one search term
+  - `dob` (`str`, default `""`): `DD/MM/YYYY` or `YYYY-MM-DD`. Without it there is no verdict
+  - `follow_details` (`bool`, default `true`): open each record's detail page (needed to match the date of birth)
+- **Response keys:** `search_term`, `forename`, `surname`, `dob`, `scraped_at`, `records`, `matched_records`, `in_iva`, `verdict`, `total_records`, `pages_read`, `truncated`, `screenshot_url`, `error`. Each record has `name`, `insolvency_type`, `court`, `case_number`, `date_of_order`, `status`, `detail_url`, `date_of_birth`, `last_known_address`, `insolvency_practitioner`, `detail_fields`.
+- **`verdict`** (with a `dob`): `currently_in_iva`, `in_other_insolvency` (name and date of birth match, not an IVA), `not_on_register` (no name and date-of-birth match) or `no_dob_provided`. `in_iva` is true only for `currently_in_iva`.
+- **Truncation:** the register lists 10 results a page; pages are read for up to 45 s from the start of the search. `truncated: true` means more results existed than were read, so a `not_on_register` verdict covers only `pages_read` pages. Check `truncated` before relying on a clear result.
+- **Errors:** a failed search or a page that is not a results page sets `error` and gives no verdict. An error page never reads as a clear result.
+
+### 12. Mouseprice area summary
+- **Endpoint:** `/scrapers/mouseprice`
+- **Method:** `GET`
+- **Query parameters:** `postcode` (`str`, required)
+- **Response keys:** `postcode`, `number_of_sales`, `average_price`, `avg_psqm`, `parse_success`, `no_results`, `no_results_reason`, `url`, `html_file`, `screenshot_url`, and `error` when the page could not be read.
+- **Non-success results:**
+  - no data for the postcode: `no_results: true` with `no_results_reason`, figures `"N/A"`, no `error`;
+  - a page read with none of the figures (for example a bot check that never cleared): `parse_success: false` with `error`;
+  - a failure: `postcode`, `error`, `parse_success: false`, `status: "error"`, `message`, `traceback`.
+
+### 13. Child maintenance calculator
+- **Endpoint:** `/scrapers/child-maintenance`
+- **Method:** `POST`, with a **JSON body** (not query parameters)
+- **Body fields** (all optional; defaults shown): `role` (`"paying"` or `"receiving"`, default `"paying"`), `multiple_receiving_parents` (`false`), `benefits` (list of benefit labels as the GOV.UK calculator shows them, default `[]` = none), `income` (`0`), `income_frequency` (`"weekly"`, `"monthly"` or `"yearly"`, default `"monthly"`), `add_parent_names` (`false`), `paying_parent_name` / `receiving_parent_name` (`"Parent"`), `child_name` (`"Child"`), `other_children_in_home` (`0`), `receiving_parents` (list of `{"children": [{"name": ..., "overnight_stays": "never"}]}`), `headless` (`true`).
+- **Response keys:** `scraped_at`, `result` (the decision text of the calculator's result panel), `reason` (its supporting text), `screenshot_url`, `pdf_url`, `error`. The result counts only when `error` is empty and `result` is not empty.
 
 ## Static file endpoints
 

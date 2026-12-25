@@ -122,7 +122,7 @@ def _do_login(page, context) -> None:
                 since_timestamp=otp_trigger_time,
             )
             if otp:
-                logger.info(f"OTP retrieved from email: {otp}")
+                logger.info("OTP retrieved from email (%d digits)", len(otp))
         except Exception as e:
             logger.warning(f"Auto OTP fetch error: {e}")
 

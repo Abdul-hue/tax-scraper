@@ -2,6 +2,8 @@ import logging
 import os
 import re
 import platform
+import shutil
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -15,6 +17,8 @@ from .models import (
 )
 from .parser import parse_final_result
 from ..common.browser import get_browser_args
+from ..common.naming import evidence_name
+from ..common.cleanup import close_quietly_on_error
 from app.core.s3 import upload_screenshot_to_s3_sync
 
 logger = logging.getLogger(__name__)
@@ -23,6 +27,25 @@ TARGET_URL = "https://child-maintenance.dwp.gov.uk/calculate/details/will-you-be
 PROFILE_DIR = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "..", "chrome_profile", "child_maintenance")
 )
+
+
+
+def _remove_run_profile(path: Path) -> None:
+    """Delete this run's own temporary browser profile (11a).
+
+    Only a ``run_*`` folder directly under ``PROFILE_DIR`` is ever removed, and
+    only by the run that created it, after its browser has closed. Older
+    ``run_*`` folders from before this change are left alone: clearing them is
+    a retention decision (Q12). A folder that cannot be fully removed is left
+    in place with a warning; it never fails the job.
+    """
+    if path.parent != Path(PROFILE_DIR).resolve() or not path.name.startswith("run_"):
+        logger.error("Refusing to delete %s: not a child-maintenance run profile", path)
+        return
+    shutil.rmtree(path, ignore_errors=True)
+    if path.exists():
+        logger.warning("Child maintenance: run profile %s could not be fully removed", path.name)
+
 
 # Internal key → exact GOV.UK radio label
 OVERNIGHT_LABELS = {
@@ -111,7 +134,8 @@ class ChildMaintenanceScraper:
     # ─────────────────────────────────────────────────────────────────
 
     def _normalize_query(self, query: ChildMaintenanceQuery) -> ChildMaintenanceQuery:
-        logger.info(f"Normalization Input: {query}")
+        # RR4: the query holds names and income -- never logged.
+        logger.info("Normalising query: role=%s", query.role)
         role = (query.role or "paying").strip().lower()
         if role not in {"paying", "receiving"}:
             raise ValueError("role must be 'paying' or 'receiving'")
@@ -226,11 +250,21 @@ class ChildMaintenanceScraper:
     # ─────────────────────────────────────────────────────────────────
 
     def _run_flow(self, query: ChildMaintenanceQuery) -> tuple[tuple[str, str], str | None, str, str | None]:
-        # Create a unique profile dir for this run to avoid "TargetClosedError" lock issues on Windows
+        # Create a unique profile dir for this run to avoid "TargetClosedError" lock issues on Windows.
+        # 11a: the random suffix keeps two runs started in the same microsecond
+        # (two workers) apart, and creating it without exist_ok means this run
+        # owns the folder it deletes afterwards.
         run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
-        temp_profile = Path(PROFILE_DIR).resolve() / f"run_{run_id}"
-        temp_profile.mkdir(parents=True, exist_ok=True)
+        temp_profile = Path(PROFILE_DIR).resolve() / f"run_{run_id}_{uuid.uuid4().hex[:8]}"
+        temp_profile.parent.mkdir(parents=True, exist_ok=True)
+        temp_profile.mkdir()
+        try:
+            return self._run_flow_in_profile(query, temp_profile)
+        finally:
+            # Only after Playwright has stopped (its browser is closed by then).
+            _remove_run_profile(temp_profile)
 
+    def _run_flow_in_profile(self, query: ChildMaintenanceQuery, temp_profile: Path):
         with sync_playwright() as p:
             launch_args = {
                 "user_data_dir": str(temp_profile),
@@ -240,7 +274,13 @@ class ChildMaintenanceScraper:
                 "viewport": {"width": 1440, "height": 900},
             }
             context = p.chromium.launch_persistent_context(**launch_args)
-            page = context.pages[0] if context.pages else context.new_page()
+            # A failure opening the first page closes the browser context and
+            # gives the same error as before (Stage 11f).
+            try:
+                page = context.pages[0] if context.pages else context.new_page()
+            except BaseException:
+                close_quietly_on_error(context, "browser context", logger)
+                raise
 
             try:
                 # ── 1. Open start page ───────────────────────────────
@@ -423,13 +463,13 @@ class ChildMaintenanceScraper:
                         logger.info(f"label.bounding_box()={label.bounding_box()}")
                         logger.info(f"cookie banner visible={page.locator('.casa-cookie-banner').is_visible()}")
                         logger.info(f"page viewport size={page.viewport_size}")
-                        logger.info(f"all labels on page={[l.inner_text() for l in page.locator('label').all()]}")
+                        logger.info(f"labels on page={page.locator('label').count()}")  # RR4: label text can hold names
 
                         label.dispatch_event("click")
                         page.wait_for_timeout(1000)
 
                         logger.info(f"after click — url={page.url}")
-                        logger.info(f"after click — heading={page.locator('h1').first.inner_text() if page.locator('h1').count() > 0 else ''}")
+                        logger.info(f"after click — heading present={page.locator('h1').count() > 0}")  # RR4: headings can hold names
 
                         self._continue(page)
                         continue
@@ -437,7 +477,7 @@ class ChildMaintenanceScraper:
                     # 11a. "What is your name?" — paying parent name
                     if "parent-name" in url and "your name" in heading:
                         name = str(getattr(query, "paying_parent_name", "") or "Alex").strip()
-                        logger.info(f"Entering paying parent name: {name}")
+                        logger.info("Entering paying parent name")  # RR4: never the name
                         
                         selectors = ["input[name='name']", "input#f-name", "input.govuk-input", "input[type='text']"]
                         inp = None
@@ -466,7 +506,7 @@ class ChildMaintenanceScraper:
                     # 11b. "What is the other parent's name?" — receiving parent name
                     if ("other-parent" in url or "other parent" in heading) and "name" in heading:
                         name = str(getattr(query, "receiving_parent_name", "") or "Sam").strip()
-                        logger.info(f"Entering receiving parent name: {name}")
+                        logger.info("Entering receiving parent name")  # RR4: never the name
                         
                         selectors = ["input[name='name']", "input#f-name", "input.govuk-input", "input[type='text']"]
                         inp = None
@@ -506,7 +546,7 @@ class ChildMaintenanceScraper:
                         else:
                             name = f"Child {personalisation_child_idx + 1}"
                             
-                        logger.info(f"Entering child name {personalisation_child_idx + 1} (personalisation): {name}")
+                        logger.info(f"Entering child name {personalisation_child_idx + 1} (personalisation)")  # RR4: never the name
                         
                         # Robust input selection
                         selectors = ["input[name='name']", "input#f-name", "input.govuk-input", "input[type='text']"]
@@ -558,11 +598,10 @@ class ChildMaintenanceScraper:
                 # ── 9. Screenshot ────────────────────────────────────
                 screenshot_url = None
                 try:
-                    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
                     screenshot_bytes = page.screenshot(full_page=True)
                     screenshot_url = upload_screenshot_to_s3_sync(
                         screenshot_bytes,
-                        f"child_maintenance_{ts}.png",
+                        evidence_name("child_maintenance", ".png", utc=True),
                     )
                 except Exception as e:
                     logger.warning("Screenshot upload failed: %s", e)
@@ -580,7 +619,10 @@ class ChildMaintenanceScraper:
                 self._accept_cookies_if_present(page)
                 page.wait_for_timeout(1000)
 
-                result_text = "Could not find result calculation."
+                # Batch 3 (Q31 item 1): no placeholder, so a page with no result
+                # paragraph fails the existing check in scrape() ("Could not
+                # parse final result page") instead of reading as a result.
+                result_text = ""
                 reason_text = "Could not determine reason."
                 pdf_url = None
 
@@ -618,10 +660,9 @@ class ChildMaintenanceScraper:
                         
                         os.unlink(tmp_path)
                         
-                        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
                         pdf_url = upload_screenshot_to_s3_sync(
                             pdf_bytes,
-                            f"child_maintenance_{ts}.pdf",
+                            evidence_name("child_maintenance", ".pdf", utc=True),
                             content_type="application/pdf",
                         )
                         logger.info(f"PDF uploaded to S3: {pdf_url}")
@@ -639,7 +680,7 @@ class ChildMaintenanceScraper:
                 return parsed, screenshot_url, full_text, pdf_url
 
             finally:
-                context.close()
+                close_quietly_on_error(context, "browser context", logger)
 
     # ─────────────────────────────────────────────────────────────────
     # Helper methods

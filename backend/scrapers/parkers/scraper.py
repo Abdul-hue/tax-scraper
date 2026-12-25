@@ -17,9 +17,14 @@ from playwright_stealth import Stealth
 import re
 from .models import ParkersConfig, ParkersResult, ValuationPrices
 from ..common.browser import get_browser_args
+from ..common.naming import evidence_name
+from ..common.cleanup import close_quietly_on_error
 from app.core.s3 import upload_screenshot_to_s3_sync
 
 logger = logging.getLogger(__name__)
+
+# Batch 3 (§C.15.9, 3a-3): `error` holds the code, `message` the text (route style).
+MSG_NO_PRICES = "Vehicle found but no valuation prices were read from the page"
 
 VALUATION_URL = "https://www.parkers.co.uk/car-valuation/"
 PROFILE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "chrome_profile", "parkers"))
@@ -50,14 +55,15 @@ class ParkersScraper:
 
         proxies = []
         with open(self.proxy_file, "r", encoding="utf-8") as f:
-            for line in f:
+            for line_no, line in enumerate(f, 1):
                 line = line.strip()
                 if not line or line.startswith("#"):
                     continue
                 
                 parts = line.split(":")
                 if len(parts) != 4:
-                    logger.warning(f"Skipping invalid proxy line: {line}")
+                    # Never log the line itself: it can hold the proxy user and password (S1).
+                    logger.warning("Skipping invalid proxy line %d: expected host:port:user:password", line_no)
                     continue
                 
                 host, port, user, password = parts
@@ -97,7 +103,7 @@ class ParkersScraper:
 
     def valuate_by_reg(self, plate: str) -> ParkersResult:
         plate = plate.strip().upper().replace(" ", "")
-        logger.info(f"Valuating by reg plate: {plate}")
+        logger.info("Valuating by reg plate")  # RR4: never the plate
 
         os.makedirs(PROFILE_DIR, exist_ok=True)
         user_data_path = Path(PROFILE_DIR).resolve() / "default"
@@ -143,10 +149,16 @@ class ParkersScraper:
                 self._cleanup_profile(user_data_path)
                 context = pw.chromium.launch_persistent_context(**launch_args)
 
-            page = context.pages[0] if context.pages else context.new_page()
+            # A failure between the launch and the try below must still close
+            # the context (Stage 11f); the original error carries on.
+            try:
+                page = context.pages[0] if context.pages else context.new_page()
 
-            # Apply stealth BEFORE any navigation
-            Stealth().apply_stealth_sync(page)
+                # Apply stealth BEFORE any navigation
+                Stealth().apply_stealth_sync(page)
+            except BaseException:
+                close_quietly_on_error(context, "browser context", logger)
+                raise
 
             try:
                 # STEP 1: Navigate and wait for Cloudflare to pass
@@ -221,7 +233,7 @@ class ParkersScraper:
                 plate_input.click(force=True)
                 plate_input.fill('')
                 plate_input.type(plate, delay=50)
-                logger.info(f"Typed plate: {plate}")
+                logger.info("Typed plate")  # RR4: never the plate
 
                 logger.info("Clicking submit button...")
                 page.locator('button.vrm-lookup__button').click()
@@ -239,7 +251,9 @@ class ParkersScraper:
                             # "no valuation data found") means the lookup failed —
                             # the page never reaches the confirmation step, so don't
                             # fall through to the 15s confirm-page wait below.
-                            logger.info(f"Registration lookup error: {error_text}")
+                            # RR4: the site may quote the plate back.
+                            logger.info("Registration lookup error: %s",
+                                        error_text.replace(plate.lower(), "***"))
                             return ParkersResult(
                                 plate=plate,
                                 reg_plate=plate,
@@ -310,7 +324,7 @@ class ParkersScraper:
                 current_url = page.url
                 free_val_url = current_url.replace('select-a-valuation', 'free-valuation')
 
-                logger.info(f"Navigating directly to free valuation: {free_val_url}")
+                logger.info("Navigating directly to free valuation")  # RR4: the URL can identify the vehicle
                 page.goto(free_val_url, wait_until="domcontentloaded", timeout=30000)
 
                 # STEP 5: Free valuation results page — extract prices
@@ -390,11 +404,17 @@ class ParkersScraper:
                     page.wait_for_timeout(500)
 
                 import time as _time
-                _ts = _time.strftime("%Y%m%d_%H%M%S")
-                _ss_name = f"parkers_{_ts}.png"
+                _ss_name = evidence_name("parkers", ".png")
                 screenshot_bytes = page.screenshot(full_page=False)
                 screenshot_url = upload_screenshot_to_s3_sync(screenshot_bytes, _ss_name)
                 logger.info("Screenshot uploaded to S3: %s", screenshot_url)
+
+                # Batch 3 (Q31 item 6, Q32-7): at least one valuation price must
+                # have been read; otherwise the vehicle is kept with an error.
+                no_price = not any((prices.private_low, prices.private_high, prices.dealer_low,
+                                    prices.dealer_high, prices.part_exchange))
+                if no_price:
+                    logger.warning("Parkers: vehicle found but no valuation price was read")
 
                 return ParkersResult(
                     plate=plate,
@@ -409,7 +429,9 @@ class ParkersScraper:
                     vehicle_image=vehicle_image,
                     vehicle_details=vehicle_details,
                     prices=prices,
-                    screenshot_url=screenshot_url
+                    screenshot_url=screenshot_url,
+                    error="extraction_error" if no_price else None,
+                    message=MSG_NO_PRICES if no_price else None,
                 )
 
             except Exception as e:
@@ -417,15 +439,14 @@ class ParkersScraper:
                 self._take_error_screenshot(page, "parkers_exception")
                 return ParkersResult(plate=plate, error="scraper_error", message=str(e))
             finally:
-                context.close()
+                close_quietly_on_error(context, "browser context", logger)
 
     def valuate(self, config: ParkersConfig, **kwargs) -> ParkersResult:
         return self.valuate_by_reg(config.reg_plate)
 
     def _take_error_screenshot(self, page, name_prefix):
         import time as _time
-        _ts = _time.strftime("%Y%m%d_%H%M%S")
-        _ss_name = f"{name_prefix}_{_ts}.png"
+        _ss_name = evidence_name(name_prefix, ".png")
         screenshot_bytes = page.screenshot(full_page=True)
         screenshot_url = upload_screenshot_to_s3_sync(screenshot_bytes, _ss_name)
         logger.info("Error screenshot uploaded to S3: %s", screenshot_url)
