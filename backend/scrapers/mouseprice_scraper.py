@@ -30,6 +30,7 @@ from scrapers.common.naming import evidence_name
 from app.core.log_privacy import url_for_log
 from scrapers.common.atomic import atomic_write_json
 from scrapers.common.cleanup import close_quietly_on_error
+from scrapers.mouseprice_pace import Pace, TooManyRequestsError
 from playwright_stealth import Stealth
 
 # ── CONFIGURATION & LOGGING ──────────────────────────────────────────────────
@@ -63,10 +64,6 @@ _CHART = re.compile(r"<svg[^>]*\bcircular-chart\b")
 
 
 # ── CUSTOM EXCEPTIONS ────────────────────────────────────────────────────────
-
-class TooManyRequestsError(Exception):
-    """Raised when the server returns a 429 status code."""
-    pass
 
 class ScraperBlockedError(Exception):
     """Raised when the scraper is blocked by Cloudflare or 403."""
@@ -131,6 +128,7 @@ class MousePriceScraper:
             logger.info("🚀 No proxies configured — running in direct (no-proxy) mode.")
         self.ua = UserAgent()
         self.pass_file: Optional[Path] = PASS_FILE
+        self.pace: Optional[Pace] = Pace(PASS_FILE.parent)
         
         if not self.output_dir.exists():
             self.output_dir.mkdir(parents=True, exist_ok=True)
@@ -265,10 +263,37 @@ class MousePriceScraper:
     def _is_answer(self, content: str) -> bool:
         return self._has_figures(content) or self._says_no_sales(content)
 
+    def _goto(self, page, url: str):
+        """Open ``url`` when it is our turn. A refusal (HTTP 429) is tried once
+        more after the pause; a second one ends the search, because any other
+        visit now would only be refused as well."""
+        pace = getattr(self, "pace", None)
+        for last in (False, True):
+            if pace is not None:
+                pace.wait_turn()
+            response = page.goto(url, wait_until="domcontentloaded", timeout=self.request_timeout * 1000)
+            if getattr(response, "status", None) != 429:
+                return response
+            if pace is not None:
+                pace.refused((getattr(response, "headers", None) or {}).get("retry-after"))
+            if last:
+                raise TooManyRequestsError()
+
+    @staticmethod
+    def _page_only(route) -> None:
+        """With a pass the figures are in the page's own HTML: its scripts,
+        pictures and adverts are not asked for. They made one search count as
+        seven or more visits towards Mouseprice's limit (2026-12-28)."""
+        request = route.request
+        if request.resource_type == "document" and request.url.startswith("https://www.mouseprice.com/"):
+            route.continue_()
+        else:
+            route.abort()
+
     def _open_page(self, page, url: str) -> None:
         """Open a postcode page, trying again if Mouseprice answers with a 5xx."""
         for attempt in range(SERVER_ERROR_RETRIES + 1):
-            response = page.goto(url, wait_until="domcontentloaded", timeout=self.request_timeout * 1000)
+            response = self._goto(page, url)
             if response is None or response.status < 500 or attempt == SERVER_ERROR_RETRIES:
                 return
             logger.info("Mouseprice answered HTTP %d; trying the page again", response.status)
@@ -318,6 +343,7 @@ class MousePriceScraper:
                 browser = p.chromium.launch(headless=self.headless)
                 try:
                     context = browser.new_context(storage_state=state, **self._context_options(user_agent))
+                    context.route("**/*", self._page_only)
                     page = context.new_page()
                     Stealth().apply_stealth_sync(page)
                     self._open_page(page, url)
@@ -329,6 +355,8 @@ class MousePriceScraper:
                     close_quietly_on_error(browser, "browser", logger)
                     raise
                 browser.close()
+        except TooManyRequestsError:
+            raise       # a full visit now would be refused too
         except Exception as e:
             logger.warning("Mouseprice: visit with the saved pass failed (%s)", type(e).__name__)
             return None
@@ -362,7 +390,7 @@ class MousePriceScraper:
                 if url != self.base_url:
                     logger.info("🏠 Warming up on homepage to mimic human behavior: %s", self.base_url)
                     try:
-                        page.goto(self.base_url, wait_until="domcontentloaded", timeout=self.request_timeout * 1000)
+                        self._goto(page, self.base_url)
                         try:
                             page.wait_for_load_state("networkidle", timeout=15000)
                         except PlaywrightTimeoutError:
@@ -375,6 +403,8 @@ class MousePriceScraper:
 
                         # Brief human-like pause before navigating to target
                         page.wait_for_timeout(random.randint(1500, 3000))
+                    except TooManyRequestsError:
+                        raise
                     except Exception as warmup_err:
                         logger.warning("Homepage warmup failed (non-fatal): %s", warmup_err)
 

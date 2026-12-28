@@ -30,7 +30,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scrapers import listentotaxman, mouseprice_cache, mouseprice_scraper  # noqa: E402
+from scrapers import listentotaxman, mouseprice_cache, mouseprice_pace, mouseprice_scraper  # noqa: E402
 from scrapers.common import adblock  # noqa: E402
 from scrapers.counciltax import scraper as council  # noqa: E402
 from scrapers.counciltax import parser as council_parser  # noqa: E402
@@ -311,6 +311,131 @@ class MousepricePassTests(_TmpCase):
         self.opened.clear()
         self.assertEqual(self.fetch([error] * 3 + [home] + [error] * 3), error[1])
         self.assertEqual(self.opened, [URL_PC] * 3 + [self.s.base_url] + [URL_PC] * 3)
+
+
+    REFUSED = (429, "<html>429 Too Many Requests</html>")
+
+    def test_a_refusal_is_tried_once_more_then_works(self):
+        self.fetch(["<html>home</html>", CHART])
+        self.opened.clear()
+        self.s.pace = mock.Mock()
+        self.assertEqual(self.fetch([self.REFUSED, CHART]), CHART)
+        self.assertEqual(self.opened, [URL_PC] * 2)
+        self.assertEqual([c[0] for c in self.s.pace.method_calls], ["wait_turn", "refused", "wait_turn"])
+
+    def test_a_second_refusal_ends_the_search_without_a_full_visit(self):
+        self.fetch(["<html>home</html>", CHART])
+        self.opened.clear()
+        with self.assertRaises(mouseprice_pace.TooManyRequestsError):
+            self.fetch([self.REFUSED] * 2)
+        self.assertEqual(self.opened, [URL_PC] * 2)
+        self.assertTrue(self.s.pass_file.exists())          # the pass is still good
+
+    def test_a_full_visit_that_is_refused_stops_too(self):
+        for pages in ([self.REFUSED] * 2, ["<html>home</html>"] + [self.REFUSED] * 2):
+            self.opened.clear()
+            with self.subTest(pages=len(pages)), self.assertRaises(mouseprice_pace.TooManyRequestsError):
+                self.fetch(pages)
+            self.assertEqual(len(self.opened), len(pages))
+
+    def test_the_reply_says_mouseprice_is_limiting_us(self):
+        with mock.patch.object(self.s, "fetch_page", side_effect=mouseprice_pace.TooManyRequestsError()):
+            out = self.s.scrape_postcode("LN6 9XY")
+        self.assertEqual(out["error"], "Mouseprice is limiting how many searches we can make. "
+                                       "Please try again in a few minutes.")
+        self.assertEqual((out["status"], out["parse_success"]), ("error", False))
+
+    def test_with_a_pass_only_the_page_itself_is_loaded(self):
+        for kind, url, loaded in (("document", URL_PC, True), ("script", URL_PC, False),
+                                  ("image", "https://www.mouseprice.com/a.png", False),
+                                  ("document", "https://ads.example.invalid/", False)):
+            route = mock.Mock(request=types.SimpleNamespace(resource_type=kind, url=url))
+            self.s._page_only(route)
+            self.assertEqual((route.continue_.called, route.abort.called), (loaded, not loaded))
+
+
+class _Clock:
+    """time.time / monotonic / sleep that never really wait."""
+
+    def __init__(self):
+        self.now, self.slept = 1_800_000_000.0, 0.0
+
+    def time(self):
+        return self.now
+
+    monotonic = time
+
+    def sleep(self, s):
+        self.now += s
+        self.slept += s
+
+
+class MousepricePaceTests(_TmpCase):
+    def setUp(self):
+        super().setUp()
+        self.clock = _Clock()
+        for patch in (mock.patch.object(mouseprice_pace, "time", self.clock),
+                      mock.patch.dict(os.environ, {"MOUSEPRICE_GAP_SECONDS": "3"})):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.pace = mouseprice_pace.Pace(self.tmpdir / "mp")
+
+    def waited(self, pace=None):
+        before = self.clock.slept
+        (pace or self.pace).wait_turn()
+        return self.clock.slept - before
+
+    def test_visits_are_a_gap_apart_also_between_workers(self):
+        self.assertEqual(self.waited(), 0)
+        self.assertAlmostEqual(self.waited(mouseprice_pace.Pace(self.tmpdir / "mp")), 3, delta=0.5)
+        self.clock.now += 10
+        self.assertEqual(self.waited(), 0)
+
+    def test_a_gap_of_zero_is_off(self):
+        with mock.patch.dict(os.environ, {"MOUSEPRICE_GAP_SECONDS": "0"}):
+            self.assertEqual([self.waited(), self.waited()], [0, 0])
+
+    def test_a_refusal_pauses_everyone(self):
+        for given, pause in (("7", 7), (None, 20), ("Wed, 21 Oct 2026 07:28:00 GMT", 20), ("0", 20), ("nan", 20)):
+            with self.subTest(given=given):
+                self.pace.refused(given)
+                self.assertAlmostEqual(self.waited(), pause, delta=0.5)
+                self.clock.now += 5
+
+    def test_a_long_pause_is_answered_at_once_and_ends(self):
+        self.pace.refused("9999")
+        with self.assertRaises(mouseprice_pace.TooManyRequestsError):
+            self.pace.wait_turn()
+        self.assertEqual(self.clock.slept, 0)
+        self.clock.now += 301
+        self.assertEqual(self.waited(), 0)
+
+    def test_a_damaged_file_or_changed_clock_never_blocks(self):
+        self.pace.wait_turn()
+        for text in ("not json", "[1]", "{}", '{"next_at": 9999999999}'):
+            self.pace.file.write_text(text, encoding="utf-8")
+            self.assertEqual(self.waited(), 0)
+        with mock.patch.object(mouseprice_pace.locks, "try_lock_path", return_value=None):
+            self.assertLess(self.waited(), 3)               # lock busy: goes ahead
+        with mock.patch.object(mouseprice_pace.locks, "try_lock_path", side_effect=PermissionError()):
+            self.assertEqual(self.waited(), 0)
+            self.pace.refused("5")                          # never raises
+
+    def test_visits_at_the_same_moment_still_take_turns(self):
+        starts = []
+
+        def visit():
+            mouseprice_pace.Pace(self.tmpdir / "real").wait_turn()
+            starts.append(time.time())
+
+        with mock.patch.object(mouseprice_pace, "time", time), \
+                mock.patch.dict(os.environ, {"MOUSEPRICE_GAP_SECONDS": "1"}):
+            threads = [threading.Thread(target=visit) for _ in range(4)]
+            [t.start() for t in threads]
+            [t.join(20) for t in threads]
+        starts.sort()
+        self.assertEqual(len(starts), 4)
+        self.assertTrue(all(b - a > 0.9 for a, b in zip(starts, starts[1:])), starts)
 
 
 class CouncilNameTests(unittest.TestCase):

@@ -781,6 +781,8 @@ GET /api/scrapers/idu/result/<session_id>
   - a failure: `postcode`, `error`, `parse_success: false`, `status: "error"`, `message`, `traceback` (always `""`; the details are in the server log).
 - **One at a time:** one Mouseprice search runs at once across both workers (`MOUSEPRICE_MAX_GLOBAL`, default 1, 1 to 4), because the site's bot check keeps about two CPUs busy. A request that waits longer than the queue timeout gets the usual `Service busy` text.
 - **Visitor pass:** the pass Mouseprice gives a browser after its bot check (7 days on 2026-12-28) is kept in `output/mouseprice/session.json` and used by later searches, which then skip the homepage and the check. When it is missing or no longer accepted, the full visit runs and a new pass is kept. Delete the file to force a new one.
+- **Page only:** a search with the pass loads the postcode page itself and none of its scripts, pictures or adverts.
+- **Gap and refusals:** visits start at least `MOUSEPRICE_GAP_SECONDS` apart (default 3, 0 to 30, 0 = no gap), shared by both workers. When Mouseprice refuses a visit (HTTP 429), all searches pause for the time it gives (at most 300 s), or 20 s, and the search tries once more. If it is refused again, or the pause is longer than 30 s, `error` is `Mouseprice is limiting how many searches we can make. Please try again in a few minutes.`
 - **Server errors:** an HTTP 5xx from Mouseprice is tried again up to twice.
 - **Saved results:** a complete answer (figures and screenshot) is reused for the same postcode, written the same way, for `MOUSEPRICE_CACHE_DAYS` (default 7, 0 to 60, 0 = off). A reused answer also has `cached: true` and `retrieved_at` (UTC time of the original search). Errors and `no_results` are never saved.
 
