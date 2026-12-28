@@ -45,7 +45,7 @@ import _concurrency_child as child  # noqa: E402
 IS_WINDOWS = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
 SPAWN = mp.get_context("spawn")
-CROSS_POOLS = ("browser", "lr_portal", "idu_browser", "parkers", "idu_api", "propertydata", "lr_bg")
+CROSS_POOLS = ("browser", "lr_portal", "idu_browser", "parkers", "mouseprice", "idu_api", "propertydata", "lr_bg")
 
 
 def run(coro):
@@ -1113,7 +1113,7 @@ class SettingsTests(unittest.TestCase):
             "SCRAPER_BROWSER_MAX_GLOBAL": 4, "SCRAPER_BROWSER_QUEUE_TIMEOUT": 60, "EIIR_QUEUE_TIMEOUT": 10,
             "SCRAPER_API_MAX_PER_WORKER": 4, "SCRAPER_API_QUEUE_TIMEOUT": 30, "IDU_BROWSER_MAX_GLOBAL": 1,
             "IDU_BROWSER_MAX_PER_WORKER": 1, "IDU_QUEUE_TIMEOUT": 60, "LR_PORTAL_MAX_GLOBAL": 1,
-            "PARKERS_MAX_GLOBAL": 1, "PROPERTYDATA_EVIDENCE_QUEUE_TIMEOUT": 10, "IDU_API_MAX_GLOBAL": 8,
+            "PARKERS_MAX_GLOBAL": 1, "MOUSEPRICE_MAX_GLOBAL": 1, "PROPERTYDATA_EVIDENCE_QUEUE_TIMEOUT": 10, "IDU_API_MAX_GLOBAL": 8,
             "PROPERTYDATA_MAX_GLOBAL": 8, "LR_BG_MAX_GLOBAL": 8, "IDU_RESULT_RETENTION_SECONDS": 3600,
             "IDU_RESULT_ORPHAN_SECONDS": 1800, "SCRAPER_STATS_LOG_SECONDS": 60,
             "SCRAPER_BROWSER_MAX_WAITING_PER_WORKER": 8, "SCRAPER_API_MAX_WAITING_PER_WORKER": 16,
@@ -1232,7 +1232,7 @@ class ConfigurationRecordTests(LockDirCase):
         run(go())
         rec = self.record()
         self.assertEqual(rec["generation"], self.LINUX_KEY)
-        self.assertEqual(rec["pools"], {"browser": 3, "lr_portal": 1, "idu_browser": 1, "parkers": 1,
+        self.assertEqual(rec["pools"], {"browser": 3, "lr_portal": 1, "idu_browser": 1, "parkers": 1, "mouseprice": 1,
                                         "idu_api": 8, "propertydata": 8, "lr_bg": 8})
         self.assertEqual(rec["lock_dir"], str(self.lock_dir))
         self.assertEqual(rec["per_worker"]["api_max_per_worker"], 4)

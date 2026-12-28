@@ -377,7 +377,7 @@ class IduSyncTests(_SentinelEnv):
     def _call(self, run_task):
         with mock.patch.object(service, "_run_idu_task", run_task), capture() as cap:
             out = _run(_under_concurrency(lambda: service.run_idu_scraper(
-                forename="A", surname="B", username=REQ_USER, password=REQ_PASS)))
+                forename="A", surname="B", postcode="LS1 1AA", username=REQ_USER, password=REQ_PASS)))
         return out, cap
 
     def test_error_path_keeps_keys_and_masks_error_traceback_and_log(self):
@@ -415,7 +415,7 @@ class IduStartTests(_SentinelEnv):
         # One event loop for start and polls: since Phase 3 the job is an
         # asyncio task of the worker's loop, as in the running app.
         async def start_and_poll():
-            started = await service.run_idu_scraper_start(forename="A", surname="B",
+            started = await service.run_idu_scraper_start(forename="A", surname="B", postcode="LS1 1AA",
                                                           username=REQ_USER, password=REQ_PASS)
             sid = started["session_id"]
             deadline = time.monotonic() + 10

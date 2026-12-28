@@ -74,7 +74,7 @@ class CouncilTaxScraper:
                     scraped_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     properties=[],
                     screenshot_url=screenshot_url,
-                    error=error_msg or "No properties found - check debug/counciltax_last.html",
+                    error=error_msg or "No properties found for this postcode",
                 )
 
             return CouncilTaxResult(

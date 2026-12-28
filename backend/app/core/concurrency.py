@@ -89,7 +89,7 @@ class CapacityBusy(Exception):
     stopping, or the pool refuses work because it cannot be enforced.
 
     ``kind`` is the pool or job kind that refused ("browser", "lr_portal",
-    "idu_browser", "parkers", "api", or a provider pool name), ``reason`` one
+    "idu_browser", "parkers", "mouseprice", "api", or a provider pool name), ``reason`` one
     of ``timeout | waiting_room_full | stopping | lock_dir_unusable`` and
     ``waited_s`` how long admission waited. ``job_kind`` ("browser" or "api")
     and ``timeout_s`` (the queue timeout in force) pick the busy message.
@@ -147,6 +147,7 @@ _SPECS: tuple[_Spec, ...] = (
     _Spec("IDU_QUEUE_TIMEOUT", 60, 0, 300, integer=False),
     _Spec("LR_PORTAL_MAX_GLOBAL", 1, 1, 4),
     _Spec("PARKERS_MAX_GLOBAL", 1, 1, 1),
+    _Spec("MOUSEPRICE_MAX_GLOBAL", 1, 1, 4),
     _Spec("PROPERTYDATA_EVIDENCE_QUEUE_TIMEOUT", 10, 0, 300, integer=False),
     _Spec("IDU_API_MAX_GLOBAL", 8, 1, 64),
     _Spec("PROPERTYDATA_MAX_GLOBAL", 8, 1, 64),
@@ -178,6 +179,7 @@ class Settings:
     idu_queue_timeout: float
     lr_portal_max_global: int
     parkers_max_global: int
+    mouseprice_max_global: int
     propertydata_evidence_queue_timeout: float
     idu_api_max_global: int
     propertydata_max_global: int
@@ -204,6 +206,7 @@ _FIELD_FOR_ENV = {
     "IDU_QUEUE_TIMEOUT": "idu_queue_timeout",
     "LR_PORTAL_MAX_GLOBAL": "lr_portal_max_global",
     "PARKERS_MAX_GLOBAL": "parkers_max_global",
+    "MOUSEPRICE_MAX_GLOBAL": "mouseprice_max_global",
     "PROPERTYDATA_EVIDENCE_QUEUE_TIMEOUT": "propertydata_evidence_queue_timeout",
     "IDU_API_MAX_GLOBAL": "idu_api_max_global",
     "PROPERTYDATA_MAX_GLOBAL": "propertydata_max_global",
@@ -511,6 +514,7 @@ BROWSER_SLOTS: FileSlotPool | None = None
 LR_PORTAL_SLOTS: FileSlotPool | None = None
 IDU_BROWSER_SLOTS: FileSlotPool | None = None
 PARKERS_SLOTS: FileSlotPool | None = None
+MOUSEPRICE_SLOTS: FileSlotPool | None = None
 IDU_API_SLOTS: FileSlotPool | None = None
 PROPERTYDATA_SLOTS: FileSlotPool | None = None
 LR_BG_SLOTS: FileSlotPool | None = None
@@ -529,6 +533,7 @@ CROSS_PROCESS_POOLS: tuple[tuple[str, str, str], ...] = (
     ("LR_PORTAL_SLOTS", "lr_portal", "lr_portal_max_global"),
     ("IDU_BROWSER_SLOTS", "idu_browser", "idu_browser_max_global"),
     ("PARKERS_SLOTS", "parkers", "parkers_max_global"),
+    ("MOUSEPRICE_SLOTS", "mouseprice", "mouseprice_max_global"),
     ("IDU_API_SLOTS", "idu_api", "idu_api_max_global"),
     ("PROPERTYDATA_SLOTS", "propertydata", "propertydata_max_global"),
     ("LR_BG_SLOTS", "lr_bg", "lr_bg_max_global"),
@@ -1313,7 +1318,7 @@ def _prepare_lock_dir(s: Settings, pools: dict[str, FileSlotPool]) -> bool:
 # ---------------------------------------------------------------------------
 
 def _all_pools() -> list[_Pool]:
-    names = ("BROWSER_SLOTS", "LR_PORTAL_SLOTS", "IDU_BROWSER_SLOTS", "PARKERS_SLOTS",
+    names = ("BROWSER_SLOTS", "LR_PORTAL_SLOTS", "IDU_BROWSER_SLOTS", "PARKERS_SLOTS", "MOUSEPRICE_SLOTS",
              "IDU_API_SLOTS", "PROPERTYDATA_SLOTS", "LR_BG_SLOTS", "API_PERMITS",
              "IDU_BROWSER_LOCAL_SLOTS")
     module = sys.modules[__name__]
@@ -1416,7 +1421,7 @@ async def start(*, environ: Mapping[str, str] | None = None,
     Never raises because of configuration or the lock directory: affected
     pools refuse work instead.
     """
-    global BROWSER_SLOTS, LR_PORTAL_SLOTS, IDU_BROWSER_SLOTS, PARKERS_SLOTS
+    global BROWSER_SLOTS, LR_PORTAL_SLOTS, IDU_BROWSER_SLOTS, PARKERS_SLOTS, MOUSEPRICE_SLOTS
     global IDU_API_SLOTS, PROPERTYDATA_SLOTS, LR_BG_SLOTS, API_PERMITS, IDU_BROWSER_LOCAL_SLOTS
     global BROWSER_EXECUTOR, API_EXECUTOR, FILE_EXECUTOR
 
@@ -1444,6 +1449,7 @@ async def start(*, environ: Mapping[str, str] | None = None,
         "lr_portal": FileSlotPool("lr_portal", s.lr_portal_max_global, s.lock_dir),
         "idu_browser": FileSlotPool("idu_browser", s.idu_browser_max_global, s.lock_dir),
         "parkers": FileSlotPool("parkers", s.parkers_max_global, s.lock_dir),
+        "mouseprice": FileSlotPool("mouseprice", s.mouseprice_max_global, s.lock_dir),
         "idu_api": FileSlotPool("idu_api", s.idu_api_max_global, s.lock_dir),
         "propertydata": FileSlotPool("propertydata", s.propertydata_max_global, s.lock_dir),
         "lr_bg": FileSlotPool("lr_bg", s.lr_bg_max_global, s.lock_dir),
@@ -1452,6 +1458,7 @@ async def start(*, environ: Mapping[str, str] | None = None,
     LR_PORTAL_SLOTS = pools["lr_portal"]
     IDU_BROWSER_SLOTS = pools["idu_browser"]
     PARKERS_SLOTS = pools["parkers"]
+    MOUSEPRICE_SLOTS = pools["mouseprice"]
     IDU_API_SLOTS = pools["idu_api"]
     PROPERTYDATA_SLOTS = pools["propertydata"]
     LR_BG_SLOTS = pools["lr_bg"]

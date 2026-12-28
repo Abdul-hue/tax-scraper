@@ -138,6 +138,7 @@ _PHASE2_CALLS = {
     "taxman": lambda s: s.run_tax_scraper(salary=30000),
     "counciltax": lambda s: s.run_counciltax_scraper(postcode="LS1 1AA"),
     "parkers": lambda s: s.run_parkers_scraper(plate="AB12CDE"),
+    "mouseprice": lambda s: s.run_mouseprice_scraper(postcode="LS1 1AA"),
     "lr_portal": lambda s: s.run_landregistry_scraper(customer_reference="r1", username="u",
                                                       password="p", title_number="T1"),
     "idu_api": lambda s: s.run_idu_api_search(forename="Ann", surname="Example"),
@@ -231,9 +232,9 @@ def idu_jobs(lock_dir: str, results_dir: str, overrides: dict, routes: list, cur
 
     async def one(route: str) -> str:
         if route == "sync":
-            out = await service.run_idu_scraper(forename="A", surname="B")
+            out = await service.run_idu_scraper(forename="A", surname="B", postcode="LS1 1AA")
             return "busy" if out.get("status") == "error" else "ok"
-        started = await service.run_idu_scraper_start(forename="A", surname="B")
+        started = await service.run_idu_scraper_start(forename="A", surname="B", postcode="LS1 1AA")
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             polled = await service.run_idu_scraper_get_result(started["session_id"])

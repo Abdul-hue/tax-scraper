@@ -117,7 +117,7 @@ class DebugFileTests(_TmpDir):
                 mock.patch.object(m, "upload_screenshot_to_s3_sync", return_value=URL), \
                 mock.patch("scrapers.counciltax.parser.parse_error_message", return_value=None):
             res = m.CouncilTaxScraper().lookup("SW1A 1AA")
-        self.assertEqual(res.error, "No properties found - check debug/counciltax_last.html")
+        self.assertEqual(res.error, "No properties found for this postcode")
         self.assertEqual((self.tmp / "debug" / "counciltax_last.html").read_text(encoding="utf-8"), html)
 
         with mock.patch.object(m, "sync_playwright",

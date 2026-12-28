@@ -498,6 +498,7 @@ class CrossProcessTests(_Base):
         scenarios = (
             ("browser_cap_2", {"SCRAPER_BROWSER_MAX_GLOBAL": 2}, ["taxman", "counciltax", "taxman"], 2),
             ("parkers_1", {"SCRAPER_BROWSER_MAX_GLOBAL": 4}, ["parkers", "parkers"], 1),
+            ("mouseprice_1", {"SCRAPER_BROWSER_MAX_GLOBAL": 4}, ["mouseprice", "mouseprice"], 1),
             ("lr_portal_1", {"SCRAPER_BROWSER_MAX_GLOBAL": 4}, ["lr_portal", "lr_portal"], 1),
             ("idu_api_provider_2", {"IDU_API_MAX_GLOBAL": 2, "SCRAPER_API_MAX_PER_WORKER": 4},
              ["idu_api", "idu_api", "idu_api"], 2),

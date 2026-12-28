@@ -186,8 +186,8 @@ class SearchRetryTests(_StateFile):
         self.assertIn("needs attention", result.error)
         s.page.screenshot.assert_not_called()
 
-    def test_any_other_failure_is_still_retried(self):
-        s, _result = self._search(RuntimeError("results page did not render"))
+    def test_any_other_failure_before_search_is_still_retried(self):
+        s, _result = self._search(RuntimeError("the form did not load"))
         self.assertEqual(s._ensure_logged_in.call_count, 3)
 
 

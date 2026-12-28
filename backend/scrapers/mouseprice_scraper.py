@@ -1,6 +1,7 @@
 import json
 import logging
 import random
+import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -27,6 +28,7 @@ if str(backend_dir) not in sys.path:
 from app.core.s3 import upload_screenshot_to_s3_sync
 from scrapers.common.naming import evidence_name
 from app.core.log_privacy import url_for_log
+from scrapers.common.atomic import atomic_write_json
 from scrapers.common.cleanup import close_quietly_on_error
 from playwright_stealth import Stealth
 
@@ -37,6 +39,28 @@ logger = logging.getLogger(__name__)
 # Batch 3 (§C.15.9, 3a-2).
 MSG_PAGE_UNREADABLE = ("Mouseprice page could not be read: none of the sales figures were found "
                        "(the page may be a bot check)")
+
+# Mouseprice's check page gives a visitor who completes it a pass (a cookie, 7
+# days on 2026-12-28). It is kept, with the browser name it was given to, and
+# used by the next searches as any returning browser would. One file for both
+# workers, under output/ (a volume in the container; never in git or the image).
+PASS_FILE = backend_dir / "output" / "mouseprice" / "session.json"
+PASS_CHART_WAIT_MS = 3000
+
+# Mouseprice answers HTTP 500 now and then; the same address works moments later.
+SERVER_ERROR_RETRIES = 2
+SERVER_ERROR_PAUSE_MS = 1500
+
+# Mouseprice's own words for a postcode with no sales.
+NO_RESULT_PHRASES = (
+    "no results found for your query",
+    "no results found for this location",
+    "no properties found",
+    "please broaden your search",
+)
+
+_CHART = re.compile(r"<svg[^>]*\bcircular-chart\b")
+
 
 # ── CUSTOM EXCEPTIONS ────────────────────────────────────────────────────────
 
@@ -106,6 +130,7 @@ class MousePriceScraper:
         if not self.proxy_pool:
             logger.info("🚀 No proxies configured — running in direct (no-proxy) mode.")
         self.ua = UserAgent()
+        self.pass_file: Optional[Path] = PASS_FILE
         
         if not self.output_dir.exists():
             self.output_dir.mkdir(parents=True, exist_ok=True)
@@ -228,6 +253,91 @@ class MousePriceScraper:
             logger.warning("⚠️  Anubis wait error: %s", e)
             return False
 
+    def _has_figures(self, content: str) -> bool:
+        """The postcode page itself, with its sales charts in the HTML."""
+        return bool(_CHART.search(content)) and not self._is_anubis_page(content)
+
+    def _says_no_sales(self, content: str) -> bool:
+        """The page's own "no results" words, never a guess from its title."""
+        text = BeautifulSoup(content, "html.parser").get_text(separator=" ", strip=True).lower()
+        return any(phrase in text for phrase in NO_RESULT_PHRASES) and not self._is_anubis_page(content)
+
+    def _is_answer(self, content: str) -> bool:
+        return self._has_figures(content) or self._says_no_sales(content)
+
+    def _open_page(self, page, url: str) -> None:
+        """Open a postcode page, trying again if Mouseprice answers with a 5xx."""
+        for attempt in range(SERVER_ERROR_RETRIES + 1):
+            response = page.goto(url, wait_until="domcontentloaded", timeout=self.request_timeout * 1000)
+            if response is None or response.status < 500 or attempt == SERVER_ERROR_RETRIES:
+                return
+            logger.info("Mouseprice answered HTTP %d; trying the page again", response.status)
+            page.wait_for_timeout(SERVER_ERROR_PAUSE_MS)
+
+    def _context_options(self, user_agent: str) -> dict:
+        return dict(
+            user_agent=user_agent,
+            viewport={"width": 1280, "height": 900},
+            locale="en-GB",
+            ignore_https_errors=True,
+            extra_http_headers={
+                "Accept-Language": "en-GB,en;q=0.9",
+                "DNT": "1",
+            },
+        )
+
+    def _keep_pass(self, context, user_agent: str) -> None:
+        """Keep the pass of a visit that reached an answer. Never raises."""
+        pass_file = getattr(self, "pass_file", None)
+        if pass_file is None:
+            return
+        try:
+            pass_file.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(pass_file, {"user_agent": user_agent, "state": context.storage_state()})
+        except Exception as e:
+            logger.warning("Mouseprice: visitor pass not saved (%s)", type(e).__name__)
+
+    def _fetch_with_pass(self, url: str) -> Optional[str]:
+        """
+        The page, opened with the pass of an earlier search: no homepage visit
+        and no check page. None when there is no pass, it is no longer accepted,
+        or the page has no answer on it -- the full visit then decides, as before.
+        """
+        pass_file = getattr(self, "pass_file", None)
+        if pass_file is None:
+            return None
+        try:
+            saved = json.loads(pass_file.read_text(encoding="utf-8"))
+            user_agent, state = saved["user_agent"], saved["state"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+        from playwright.sync_api import sync_playwright
+        try:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=self.headless)
+                try:
+                    context = browser.new_context(storage_state=state, **self._context_options(user_agent))
+                    page = context.new_page()
+                    Stealth().apply_stealth_sync(page)
+                    self._open_page(page, url)
+                    content = page.content()
+                    if self._has_figures(content):
+                        page.wait_for_selector("svg.circular-chart", timeout=PASS_CHART_WAIT_MS)
+                        content = page.content()
+                except BaseException:
+                    close_quietly_on_error(browser, "browser", logger)
+                    raise
+                browser.close()
+        except Exception as e:
+            logger.warning("Mouseprice: visit with the saved pass failed (%s)", type(e).__name__)
+            return None
+        if self._is_answer(content):
+            logger.info("Mouseprice: page read with the saved pass")
+            return content
+        logger.info("Mouseprice: saved pass gave no answer; making a full visit")
+        return None
+
     def _fetch_direct_playwright(self, url: str) -> str:
         """
         Fetch a page using Playwright with NO proxy — last resort fallback.
@@ -242,16 +352,8 @@ class MousePriceScraper:
             # Any failure after the launch closes the browser and the original
             # error carries on (Stage 11f); after a success it is closed as before.
             try:
-                context = browser.new_context(
-                    user_agent=self.ua.random,
-                    viewport={"width": 1280, "height": 900},
-                    locale="en-GB",
-                    ignore_https_errors=True,
-                    extra_http_headers={
-                        "Accept-Language": "en-GB,en;q=0.9",
-                        "DNT": "1",
-                    }
-                )
+                user_agent = self.ua.random
+                context = browser.new_context(**self._context_options(user_agent))
                 page = context.new_page()
                 # FIXED: Apply stealth to bypass bot detection (Anubis, etc.)
                 Stealth().apply_stealth_sync(page)
@@ -278,14 +380,18 @@ class MousePriceScraper:
 
                 # Step 2: Navigate to the actual target URL
                 logger.info("🎯 Navigating to target property page: %s", url_for_log(url))
-                page.goto(url, wait_until="domcontentloaded", timeout=self.request_timeout * 1000)
-                try:
-                    page.wait_for_load_state("networkidle", timeout=20000)
-                except PlaywrightTimeoutError:
-                    logger.debug("Direct fetch: networkidle timeout — continuing anyway")
+                self._open_page(page, url)
+                # The figures are in the page's own HTML: with them there, there is
+                # nothing to gain from waiting for the adverts to go quiet.
+                content = page.content()
+                if not self._is_answer(content) and not self._is_anubis_page(content):
+                    try:
+                        page.wait_for_load_state("networkidle", timeout=20000)
+                    except PlaywrightTimeoutError:
+                        logger.debug("Direct fetch: networkidle timeout — continuing anyway")
+                    content = page.content()
 
                 # FIXED: check for Anubis FIRST, then wait for it to clear before confirming SVGs
-                content = page.content()
                 if self._is_anubis_page(content):  # FIXED: use multi-signal helper
                     cleared = self._wait_for_anubis_to_clear(page, timeout_ms=60000)  # FIXED: 60s timeout
                     if cleared:  # FIXED: human-like pause after challenge clears
@@ -294,13 +400,17 @@ class MousePriceScraper:
                     # read below, taken after the chart wait.
 
                 # FIXED: confirm real data SVGs are present after Anubis has cleared
-                try:
-                    page.wait_for_selector("svg.circular-chart", timeout=20000)
-                    logger.info("✅ SVG charts confirmed — real page loaded.")
-                except Exception:
-                    logger.warning("⚠️  SVG charts not found — page may be partial.")
+                # A page that says there are no sales never gets a chart: no wait.
+                if not self._says_no_sales(content):
+                    try:
+                        page.wait_for_selector("svg.circular-chart", timeout=20000)
+                        logger.info("✅ SVG charts confirmed — real page loaded.")
+                    except Exception:
+                        logger.warning("⚠️  SVG charts not found — page may be partial.")
+                    content = page.content()
 
-                content = page.content()
+                if self._is_answer(content):
+                    self._keep_pass(context, user_agent)
             except BaseException:
                 close_quietly_on_error(browser, "browser", logger)
                 raise
@@ -412,6 +522,9 @@ class MousePriceScraper:
         FIXED: Direct (no-proxy) mode is now the primary path.
         Proxy mode is only used when self.proxy_pool is non-empty, with direct as fallback.
         """
+        content = self._fetch_with_pass(url)
+        if content is not None:
+            return content
         if not self.proxy_pool:
             # FIXED: No proxies configured — go direct immediately (was: try proxies first)
             logger.info("📡 Direct mode: fetching %s", url_for_log(url))
@@ -483,13 +596,7 @@ class MousePriceScraper:
         text = soup.get_text(separator=" ", strip=True).lower()
 
         # Check for explicit no-results messages from Mouseprice
-        no_result_phrases = [
-            "no results found for your query",
-            "no results found for this location",
-            "no properties found",
-            "please broaden your search",
-        ]
-        for phrase in no_result_phrases:
+        for phrase in NO_RESULT_PHRASES:
             if phrase in text:
                 return True, (
                     "No property sales data was found for this postcode. "
@@ -684,7 +791,7 @@ class MousePriceScraper:
                 "parse_success": False,
                 "status": "error",
                 "message": err_msg,
-                "traceback": traceback.format_exc()
+                "traceback": "",   # logged above; it names files on the server
             }
 
     def scrape_property_detail(self, property_url: str) -> Dict[str, Any]:

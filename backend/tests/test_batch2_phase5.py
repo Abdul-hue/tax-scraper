@@ -487,7 +487,7 @@ class DebugFilesFollowTheSwitchTests(unittest.TestCase):
         self.env("false")
         off = self.council_tax(empty)
         self.assertFalse((self.tmp / "debug").exists())
-        self.assertEqual(off.error, "No properties found - check debug/counciltax_last.html")
+        self.assertEqual(off.error, "No properties found for this postcode")
         self.assertEqual(off.error, on.error)
         self.assertEqual(off.properties, on.properties)
 

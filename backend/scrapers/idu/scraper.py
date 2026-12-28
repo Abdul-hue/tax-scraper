@@ -7,6 +7,7 @@ import time
 from urllib.parse import urlparse, parse_qs, urljoin
 
 from playwright.sync_api import sync_playwright, Page, BrowserContext
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from app.core.s3 import upload_screenshot_to_s3_sync
 
 from .models import IDUConfig, IDUResult, PEPEntry
@@ -15,13 +16,25 @@ from . import parser as parser_mod
 from ..common.browser import get_browser_args
 from ..common.naming import evidence_name, unique_stamp
 from .address_match import NoAddressMatchError, match_address_link
+from .checks import InvalidSearchError, normal_gender
 from . import otp_guard
 
 logger = logging.getLogger(__name__)
 
 #: Failures `IDUScraper.search` answers at once rather than retrying: the
 #: same data gives the same answer, or a retry would ask for another code.
-_NOT_RETRIED = (NoAddressMatchError, otp_guard.LoginFailedError, otp_guard.LoginBlockedError)
+_NOT_RETRIED = (NoAddressMatchError, InvalidSearchError,
+                otp_guard.LoginFailedError, otp_guard.LoginBlockedError)
+
+#: How long the results may take after Search is pressed. Search is pressed
+#: ONCE per request (a search may be billed), so a slow answer is waited for
+#: instead of being asked for again: before, three presses of 15 s each.
+RESULTS_TIMEOUT_MS = 45000
+
+
+class NoAddressListError(Exception):
+    """TraceSmart listed no address for the postcode. Search is not pressed --
+    with no address selected it does nothing -- so trying again is free."""
 
 
 def _file_identity(path) -> tuple | None:
@@ -382,7 +395,10 @@ class IDUScraper:
         IDU stores the selected address internally by link id; #house/#street/#town
         remain empty after selection — this is expected behaviour.
         """
-        self.page.wait_for_selector("#addressmatch a", timeout=10000)
+        try:
+            self.page.wait_for_selector("#addressmatch a", timeout=10000)
+        except PlaywrightTimeoutError:
+            raise NoAddressListError("IDU did not list any address for this postcode") from None
 
         links = self.page.eval_on_selector_all(
             "#addressmatch a",
@@ -400,6 +416,31 @@ class IDUScraper:
             self.page.check("#confirm-yes")
         except Exception:
             self.page.click("#confirm-yes")
+
+    def _select_gender(self, gender: str) -> None:
+        """Pick the form's own option for ``gender``. One the form does not have
+        is refused at once: Playwright waits 30 s for it to appear."""
+        wanted = normal_gender(gender)
+        if not wanted:
+            return
+        try:
+            options = self.page.eval_on_selector_all(
+                "#gender option",
+                "els => els.map(e => ({value: e.value, text: (e.textContent || '').trim()}))",
+            )
+        except Exception:
+            options = None
+        if isinstance(options, list) and options:
+            for option in options:
+                if wanted.lower() in (option["value"].lower(), option["text"].lower()):
+                    if option["value"]:
+                        self.page.select_option("#gender", value=option["value"])
+                    else:
+                        self.page.select_option("#gender", label=option["text"])
+                    return
+            known = ", ".join(o["text"] for o in options if o["value"] and o["text"])
+            raise InvalidSearchError(f"The gender given is not on the IDU form. Use one of: {known}")
+        self.page.select_option("#gender", wanted)
 
     # Tags every results-page control that could produce TraceSmart's report
     # PDF (mPDF-generated server-side, titled "IDU-<search_id>") and returns a
@@ -560,6 +601,7 @@ class IDUScraper:
     def search(self, config: IDUConfig, screenshot: bool = False) -> IDUResult:
         """Run a single search for the provided config."""
         last_exc: Optional[Exception] = None
+        search_pressed = False
         for attempt in range(1, self.retry_limit + 1):
             try:
                 # Ensure the page and context are still open before trying to use them
@@ -616,12 +658,7 @@ class IDUScraper:
                 self.page.fill("#dd", config.dd or "")
                 self.page.fill("#mm", config.mm or "")
                 self.page.fill("#yyyy", config.yyyy or "")
-                if config.gender:
-                    try:
-                        self.page.select_option("#gender", config.gender)
-                    except Exception:
-                        # try by value
-                        self.page.select_option("#gender", value=config.gender)
+                self._select_gender(config.gender)
                 # address fields — clear house/street/town before Find Address;
                 # IDU returns zero results if those fields are pre-filled.
                 # The house value is used only for matching the pd-addresslink list.
@@ -654,11 +691,13 @@ class IDUScraper:
                 try:
                     self._click_address_match_link(config.house or "", config.postcode or "",
                                                    street=config.street or "")
-                except NoAddressMatchError:
+                except (NoAddressMatchError, NoAddressListError):
                     raise
                 except Exception:
                     logger.info("No addressmatch found; continuing")
 
+                # Set BEFORE the click: a click that fails may still have been sent.
+                search_pressed = True
                 self.page.click("#inputbut")
 
                 # Wait for results page to fully render. #result-summary-status is
@@ -669,14 +708,13 @@ class IDUScraper:
                 # session redirecting to login or MFA, TraceSmart being slow or
                 # down, or the page layout changing. So a timeout here is never a
                 # legitimate zero-result search. Raise instead of fabricating a
-                # clean "No Match Found" result, so this attempt is handled by the
-                # per-attempt retry loop below (which re-runs _ensure_logged_in()
-                # on the next attempt) and, if every attempt fails, surfaces as a
-                # real `error` on the returned IDUResult instead of masking the
-                # cause as an ordinary no-match.
+                # clean "No Match Found" result, so it surfaces as a real
+                # `error` on the returned IDUResult instead of masking the cause
+                # as an ordinary no-match. It is not retried here: Search was
+                # already pressed. CAT runs a failed check again later itself.
                 logger.info("Form submitted, waiting for results to render...")
                 try:
-                    self.page.wait_for_selector("#result-summary-status", timeout=15000)
+                    self.page.wait_for_selector("#result-summary-status", timeout=RESULTS_TIMEOUT_MS)
                 except Exception:
                     current_url = self.page.url
                     try:
@@ -684,9 +722,9 @@ class IDUScraper:
                     except Exception:
                         page_title = "<unavailable>"
                     logger.warning(
-                        "Results did not render within 15s (no #result-summary-status found). "
+                        "Results did not render within %ds (no #result-summary-status found). "
                         "URL: %s | Title: %s — treating as a failed search attempt, not a genuine no-match.",
-                        current_url, page_title,
+                        RESULTS_TIMEOUT_MS // 1000, current_url, page_title,
                     )
                     raise RuntimeError(
                         f"IDU results page did not render after search submit "
@@ -902,7 +940,9 @@ class IDUScraper:
                 # retrying only delays the advisor's error by a minute a time.
                 # ⚠️ Nor a failed or paused LOGIN (2026-11-13): each retry
                 # logged in again and asked TraceSmart for another one-time code.
-                if attempt < self.retry_limit and not isinstance(exc, _NOT_RETRIED):
+                # Nor anything after Search was pressed: the search may have run
+                # and been billed, and a retry would press it again.
+                if attempt < self.retry_limit and not search_pressed and not isinstance(exc, _NOT_RETRIED):
                     backoff = 2 ** attempt
                     time.sleep(backoff)
                     continue

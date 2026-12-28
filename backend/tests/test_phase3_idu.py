@@ -144,7 +144,7 @@ class _Base(unittest.TestCase):
 
     @staticmethod
     async def start():
-        return await service.run_idu_scraper_start(forename="A", surname="B")
+        return await service.run_idu_scraper_start(forename="A", surname="B", postcode="LS1 1AA")
 
     @staticmethod
     async def poll(sid):
@@ -166,8 +166,8 @@ class SyncRouteTests(_Base):
         fake = FakeIdu()
 
         async def body():
-            first = asyncio.ensure_future(service.run_idu_scraper(forename="A", surname="B"))
-            second = asyncio.ensure_future(service.run_idu_scraper(forename="C", surname="D"))
+            first = asyncio.ensure_future(service.run_idu_scraper(forename="A", surname="B", postcode="LS1 1AA"))
+            second = asyncio.ensure_future(service.run_idu_scraper(forename="C", surname="D", postcode="LS1 1AA"))
             await self.wait_until(lambda: fake.started.is_set())
             await asyncio.sleep(0.6)
             self.assertEqual(fake.calls, 1, "the second IDU job started while one ran")
@@ -208,7 +208,7 @@ class SyncRouteTests(_Base):
                     else:
                         c.IDU_BROWSER_SLOTS.unusable_reason = "test"
                     try:
-                        return await service.run_idu_scraper(forename="A", surname="B")
+                        return await service.run_idu_scraper(forename="A", surname="B", postcode="LS1 1AA")
                     finally:
                         for slot in extra:
                             slot.release()
@@ -237,7 +237,7 @@ class SyncRouteTests(_Base):
         async def body():
             before = time.monotonic()
             with mock.patch.object(service, "run_browser_job", spy):
-                await service.run_idu_scraper(forename="A", surname="B")
+                await service.run_idu_scraper(forename="A", surname="B", postcode="LS1 1AA")
             return before, c.IDU_BROWSER_SLOTS
 
         before, idu_pool = self.run_app(body, FakeIdu(hold=False))

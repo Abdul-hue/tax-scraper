@@ -599,6 +599,9 @@ GET /api/scrapers/idu/result/<session_id>
   - optional: `dd`, `mm`, `yyyy`, `gender`, `middlename`, `reference`
   - optional address fields: `house`, `street`, `town`, `postcode`
   - optional contact fields: `email`, `email2`, `mobile`, `mobile2`, `landline`, `landline2`
+  - checked first by the browser scraper (`method=scraper` and `/scrapers/idu/start`): a full UK `postcode` is
+    required, a date of birth that is given must be real, and `gender` accepts `Male`, `Female`, `M` or `F` (or empty).
+    A refused search answers at once with `error` starting `IDU search not started:`; no browser is opened
   - optional `method`: `scraper` (browser automation of TraceSmart) or `api` (LexisNexis IDU REST v1 with
     the server's `IDU_API_CLIENT_ID` / `IDU_API_CLIENT_SECRET`, no browser; `username` / `password` are ignored,
     and so are the email and phone fields, which no check in the search uses). Without `method` -- how
@@ -663,6 +666,7 @@ GET /api/scrapers/idu/result/<session_id>
   ```
 - **Important note:** the IDU result model contains `config`, but the current `to_dict()` does not expose it, so `config` is not in the API response
 - **Frontend uses:** `verdict`, `score`, `search_id`, `date_of_search`, `summary_items`, `pep_entries`, `address_detail`, `credit_active`, `dob_verification`, `property_detail`, `ccj`, `insolvency`, `company_director`, `address_links`, `screenshot_url`, `pdf_url`
+- **One search per request:** the browser scraper presses Search once and waits up to 45 s for the results. Problems before that (login, page loading) are still tried up to 3 times; after it, the error is returned and nothing is searched again
 - **`pdf_url`:** TraceSmart's own report PDF (`IDU-<search_id>.pdf`), uploaded to S3; `null` if it could not be captured (the screenshot is still provided)
 
 ### 8. IDU scraper start OTP flow
@@ -774,7 +778,11 @@ GET /api/scrapers/idu/result/<session_id>
 - **Non-success results:**
   - no data for the postcode: `no_results: true` with `no_results_reason`, figures `"N/A"`, no `error`;
   - a page read with none of the figures (for example a bot check that never cleared): `parse_success: false` with `error`;
-  - a failure: `postcode`, `error`, `parse_success: false`, `status: "error"`, `message`, `traceback`.
+  - a failure: `postcode`, `error`, `parse_success: false`, `status: "error"`, `message`, `traceback` (always `""`; the details are in the server log).
+- **One at a time:** one Mouseprice search runs at once across both workers (`MOUSEPRICE_MAX_GLOBAL`, default 1, 1 to 4), because the site's bot check keeps about two CPUs busy. A request that waits longer than the queue timeout gets the usual `Service busy` text.
+- **Visitor pass:** the pass Mouseprice gives a browser after its bot check (7 days on 2026-12-28) is kept in `output/mouseprice/session.json` and used by later searches, which then skip the homepage and the check. When it is missing or no longer accepted, the full visit runs and a new pass is kept. Delete the file to force a new one.
+- **Server errors:** an HTTP 5xx from Mouseprice is tried again up to twice.
+- **Saved results:** a complete answer (figures and screenshot) is reused for the same postcode, written the same way, for `MOUSEPRICE_CACHE_DAYS` (default 7, 0 to 60, 0 = off). A reused answer also has `cached: true` and `retrieved_at` (UTC time of the original search). Errors and `no_results` are never saved.
 
 ### 13. Child maintenance calculator
 - **Endpoint:** `/scrapers/child-maintenance`

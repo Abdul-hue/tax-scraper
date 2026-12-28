@@ -393,12 +393,21 @@ async def run_mouseprice_scraper(postcode: str):
     Service function to bootstrap the MousePrice scraping process.
     """
     import asyncio
+    from scrapers import mouseprice_cache
     from scrapers.mouseprice_scraper import MousePriceScraper
     from pathlib import Path
     from dotenv import load_dotenv
     load_dotenv()
 
+    saved = await _in_file_thread(mouseprice_cache.read, postcode)
+    if saved is not None:
+        return saved
+
     def _run_sync():
+        # Another request may have fetched this postcode while this one queued.
+        saved = mouseprice_cache.read(postcode)
+        if saved is not None:
+            return saved
         headless_mode = os.getenv("HEADLESS", "true").lower() == "true"
         logger.info(f"run_mouseprice_scraper: headless_mode from env = {headless_mode}")
         proxy_file_env = os.getenv("PROXY_FILE_PATH", "webshare_100_proxies.txt")
@@ -407,12 +416,16 @@ async def run_mouseprice_scraper(postcode: str):
             proxy_file_path = Path(proxy_file_env)
         logger.info(f"run_mouseprice_scraper: using proxy file = {proxy_file_path.absolute()}")
         scraper = MousePriceScraper(proxy_file=str(proxy_file_path), headless=headless_mode)
-        return scraper.scrape_postcode(postcode)
+        result = scraper.scrape_postcode(postcode)
+        mouseprice_cache.write(postcode, result)
+        return result
 
     # The whole job holds one browser slot: it launches Chromium in up to three
-    # places, one after another, between plain HTTP requests.
+    # places, one after another, between plain HTTP requests. One search at a
+    # time (MOUSEPRICE_MAX_GLOBAL): the site's proof-of-work check keeps about
+    # two CPUs busy, so several at once fail each other and slow every scraper.
     try:
-        result = await run_browser_job("mouseprice", _run_sync)
+        result = await run_browser_job("mouseprice", _run_sync, extra_pool=concurrency.MOUSEPRICE_SLOTS)
     except CapacityBusy as exc:
         _busy_warning("mouseprice", exc)
         msg = busy_message(exc)
@@ -879,6 +892,7 @@ async def run_idu_scraper_start(
     """
     Step 1: Start IDU scraper in background, wait for OTP.
     """
+    from scrapers.idu.checks import problem as idu_problem
     from scrapers.idu.models import IDUConfig
 
     session_id = str(uuid.uuid4())
@@ -905,6 +919,7 @@ async def run_idu_scraper_start(
     )
 
     response = {"session_id": session_id, "status": "processing"}
+    refused = idu_problem(config)
 
     # Phase 3 (guide Stage 8 step 3). Cleanup first, before any admission and
     # never on the event loop. Then `processing` is written BEFORE replying, so
@@ -912,6 +927,11 @@ async def run_idu_scraper_start(
     _maybe_cleanup_sessions()
     if not await _in_file_thread(_write_idu_result, session_id, {"status": "processing"}, "create"):
         # Logged by the writer. No job is started; a poll answers "Session not found".
+        return response
+    if refused:
+        # As for a busy worker below: the poll gives the error, no job is started.
+        await _in_file_thread(_write_idu_result, session_id,
+                              {"status": "error", "message": refused}, "update")
         return response
 
     s = concurrency.settings()
@@ -1070,6 +1090,7 @@ async def run_idu_scraper(
     """
     Service function to bootstrap the IDU (Tracesmart) scraping process.
     """
+    from scrapers.idu.checks import problem as idu_problem
     from scrapers.idu.models import IDUConfig
 
     arrival = time.monotonic()
@@ -1093,6 +1114,11 @@ async def run_idu_scraper(
         landline=landline,
         landline2=landline2,
     )
+
+    refused = idu_problem(config)
+    if refused:
+        logger.warning("%s", refused)       # names the field, never its value
+        return {"status": "error", "error": refused, "traceback": ""}
 
     try:
         def _run_idu_sync(user, pwd, conf):
