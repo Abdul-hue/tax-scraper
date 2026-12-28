@@ -10,6 +10,7 @@ from bs4 import BeautifulSoup
 
 from .models import CouncilTaxQuery, CouncilTaxResult, PropertyRecord
 from ..common.browser import get_browser_args
+from ..common.adblock import ad_block_args
 from ..common.naming import evidence_name
 from ..common.cleanup import close_quietly_on_error
 from ..common.debug_artifacts import debug_artifacts_enabled
@@ -100,7 +101,7 @@ class CouncilTaxScraper:
             # Use common browser arguments for stability
             browser = p.chromium.launch(
                 headless=headless,
-                args=get_browser_args()
+                args=get_browser_args() + ad_block_args()
             )
             # A failure opening the context or page closes the browser and
             # raises the same error as before (Stage 11f).
@@ -136,8 +137,6 @@ class CouncilTaxScraper:
                         logger.warning(f"Navigation attempt {attempt + 1} failed: {e}. Retrying in 2s...")
                         time.sleep(2)
 
-                time.sleep(1)
-
                 # Step 1.5: Dismiss cookie consent if present
                 try:
                     if page.locator(".fc-consent-root").is_visible(timeout=3000):
@@ -161,33 +160,31 @@ class CouncilTaxScraper:
                 # Step 2: Fill postcode input
                 logger.info("Filling postcode")  # RR4: never the postcode
                 page.fill("input[name='postcode']", postcode)
-                time.sleep(0.5)
 
                 # Step 3: Click the Search button
                 logger.info("Submitting form")
-                # Use JavaScript-based click to bypass pointer-event blocking from any remaining overlays
-                page.eval_on_selector(
-                    "input[name='search'], input[type='submit'], button[type='submit']",
-                    "el => el.click()"
-                )
+                # The form is a plain GET and the results page arrives complete
+                # (table or no table), so its own navigation is the thing to
+                # wait for -- not the adverts going quiet.
+                with page.expect_navigation(wait_until="domcontentloaded", timeout=45000):
+                    # Use JavaScript-based click to bypass pointer-event blocking from any remaining overlays
+                    page.eval_on_selector(
+                        "input[name='search'], input[type='submit'], button[type='submit']",
+                        "el => el.click()"
+                    )
 
-                # Step 4: Wait for results to load
-                logger.info("Waiting for results page to load")
-                # Increased timeout for networkidle as well
+                # Step 4: Results. The short wait is a safety margin only; a
+                # postcode with no properties has no table at all.
                 try:
-                    page.wait_for_load_state("networkidle", timeout=30000)
-                except Exception:
-                    logger.warning("Network did not go idle, proceeding anyway")
-                
-                time.sleep(2)
-
-                # Wait for the results table to be present before parsing
-                try:
-                    # Increased timeout to 30s for the results table
-                    page.wait_for_selector("table tr td", timeout=30000)
+                    page.wait_for_selector("table tr td", timeout=2000)
                     logger.info("Results table found")
                 except Exception:
-                    logger.warning("Timed out waiting for results table — parsing anyway")
+                    logger.warning("No results table on the page — parsing anyway")
+                # Styles and images, for the screenshot.
+                try:
+                    page.wait_for_load_state("load", timeout=10000)
+                except Exception:
+                    logger.warning("Page 'load' event slow; continuing")
 
                 html = page.content()
 

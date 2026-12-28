@@ -42,6 +42,7 @@ from typing import Literal, Optional
 from bs4 import BeautifulSoup
 from playwright.sync_api import Page, TimeoutError as PWTimeout, sync_playwright
 from .common.browser import get_browser_args
+from .common.adblock import ad_block_args
 from .common.naming import evidence_name
 from app.core.s3 import upload_screenshot_to_s3_sync
 
@@ -194,7 +195,7 @@ class ListenToTaxmanScraper:
             self._browser  = self._pw.chromium.launch(
                 headless = headless,
                 slow_mo  = slow_mo_ms,
-                args     = get_browser_args(),
+                args     = get_browser_args() + ad_block_args(),
             )
             logger.info("ListenToTaxmanScraper ready (headless=%s)", headless)
             self._context  = self._browser.new_context(
@@ -303,6 +304,10 @@ class ListenToTaxmanScraper:
                         removed = self._page.evaluate("""
                             () => {
                                 const removed = [];
+                                // The site's "Sign in to save" side panel: taking the
+                                // screenshot makes it slide across the form.
+                                const side = document.getElementById('user-panel');
+                                if (side) { side.remove(); removed.push('DIV#user-panel'); }
                                 document.querySelectorAll('*').forEach(el => {
                                     const st = window.getComputedStyle(el);
                                     const z  = parseInt(st.zIndex || '0', 10);
@@ -921,6 +926,11 @@ class ListenToTaxmanScraper:
         Falls back to JS checked-property assignment when element is not
         visible (e.g. hidden behind an overlay or not yet rendered).
         """
+        # The form is complete by now, so a box that is not in it needs no
+        # un-ticking (the site dropped "I pay no NI", which cost 4 s a search).
+        if not desired and not any(frame.query_selector(s) for s in selectors):
+            logger.debug("Checkbox not on the form, nothing to un-tick: %s", selectors)
+            return
         desired_js = 'true' if desired else 'false'
         for selector in selectors:
             escaped_sel = selector.replace("'", "\\'")

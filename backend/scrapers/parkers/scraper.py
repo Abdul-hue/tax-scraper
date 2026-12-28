@@ -25,6 +25,14 @@ logger = logging.getLogger(__name__)
 
 # Batch 3 (§C.15.9, 3a-3): `error` holds the code, `message` the text (route style).
 MSG_NO_PRICES = "Vehicle found but no valuation prices were read from the page"
+MSG_NO_VRM_INPUT = "Could not find VRM input field — Cloudflare may be blocking or site layout changed"
+MSG_BLOCKED = "Parkers is blocking this server (HTTP {status}). Do not retry straight away."
+BLOCKED_STATUSES = (403, 429)
+
+# Wait for the registration box: the known selector gets the full wait, the
+# fallbacks a short check, so a blocked page fails well inside the 60 s queue wait.
+VRM_INPUT_TIMEOUT_MS = 10000
+VRM_FALLBACK_TIMEOUT_MS = 500
 
 VALUATION_URL = "https://www.parkers.co.uk/car-valuation/"
 PROFILE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "chrome_profile", "parkers"))
@@ -163,7 +171,7 @@ class ParkersScraper:
             try:
                 # STEP 1: Navigate and wait for Cloudflare to pass
                 logger.info(f"Navigating to {VALUATION_URL}")
-                page.goto(VALUATION_URL, wait_until="domcontentloaded", timeout=60000)
+                response = page.goto(VALUATION_URL, wait_until="domcontentloaded", timeout=60000)
 
                 # Wait for Cloudflare to auto-pass (it usually does within 5s)
                 page.wait_for_timeout(5000)
@@ -209,9 +217,11 @@ class ParkersScraper:
                     'input[id*="vrm" i]',
                     'input[type="text"]',
                 ]
-                for selector in fallback_selectors:
+                for i, selector in enumerate(fallback_selectors):
                     try:
-                        page.wait_for_selector(selector, state='visible', timeout=10000)
+                        page.wait_for_selector(
+                            selector, state='visible',
+                            timeout=VRM_FALLBACK_TIMEOUT_MS if i else VRM_INPUT_TIMEOUT_MS)
                         vrm_selector = selector
                         logger.info(f"VRM input found with selector: {selector}")
                         break
@@ -220,11 +230,16 @@ class ParkersScraper:
                         continue
 
                 if not vrm_selector:
+                    # Read only now: a bot check can answer 403 and then clear by itself.
+                    status = getattr(response, "status", None)
+                    blocked = status in BLOCKED_STATUSES
+                    if blocked:
+                        logger.warning("Parkers blocked the request: HTTP %s", status)
                     self._take_error_screenshot(page, "parkers_no_vrm_input")
                     return ParkersResult(
                         plate=plate,
                         error="scraper_error",
-                        message="Could not find VRM input field — Cloudflare may be blocking or site layout changed"
+                        message=MSG_BLOCKED.format(status=status) if blocked else MSG_NO_VRM_INPUT
                     )
 
                 self._dismiss_overlays(page)

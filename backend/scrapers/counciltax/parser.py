@@ -48,6 +48,7 @@ def parse_properties(html: str, postcode: str = "") -> list:
 
     # Use new simplified parser
     raw_results = parse_council_tax_results(html)
+    local_authority = extract_local_authority(html) or ""
     properties = []
     for result in raw_results:
         # Extract band (single letter A-H)
@@ -64,6 +65,7 @@ def parse_properties(html: str, postcode: str = "") -> list:
             band=band,
             annual_amount=amount,
             monthly_amount=monthly_amount,
+            local_authority=local_authority,
             postcode=postcode,
         ))
     return properties
@@ -120,9 +122,12 @@ def parse_error_message(html: str) -> Optional[str]:
 
 
 def extract_local_authority(html: str) -> Optional[str]:
+    """The council name as the site gives it, e.g. "Leeds" from "There were 41
+    results for your search in the Leeds billing area." None when the page names
+    no area, or more than one (the rows do not say which area they belong to)."""
     soup = BeautifulSoup(html, "html.parser")
-    for tag in soup.find_all(["h1", "h2", "h3", "p"]):
-        text = tag.get_text(strip=True)
-        if re.search(r'(council|borough|district|city|county)', text, re.IGNORECASE) and len(text) < 120:
-            return text
-    return None
+    names = set()
+    for tag in soup.find_all("p"):
+        text = " ".join(tag.get_text(" ", strip=True).split())
+        names.update(re.findall(r"\bfor your search in the (.{1,80}?) billing area\b", text))
+    return names.pop() if len(names) == 1 else None

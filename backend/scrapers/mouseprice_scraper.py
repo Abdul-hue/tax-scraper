@@ -651,7 +651,6 @@ class MousePriceScraper:
                     "no_results": True,
                     "no_results_reason": no_results_reason,
                     "url": url,
-                    "html_file": str(html_file),
                     "screenshot_url": screenshot_url,
                 }
 
@@ -666,7 +665,6 @@ class MousePriceScraper:
                 "no_results": False,
                 "no_results_reason": "",
                 "url": url,
-                "html_file": str(html_file),
                 "screenshot_url": screenshot_url,
             }
             # Batch 3 (Q31 item 2): a page read with none of the figures (e.g. a

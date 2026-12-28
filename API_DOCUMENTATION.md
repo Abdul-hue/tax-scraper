@@ -208,7 +208,7 @@ GET /api/scrapers/idu/result/<session_id>
         "band": "C",
         "annual_amount": 1842.0,
         "monthly_amount": 153.5,
-        "local_authority": "",
+        "local_authority": "Leeds",
         "postcode": "LS278RR"
       }
     ],
@@ -266,6 +266,7 @@ GET /api/scrapers/idu/result/<session_id>
   }
   ```
 - **Important behavior:** `not_found` is returned with HTTP 200, like every scraper result; check `error`
+- **Blocked by Parkers:** when the site refuses the server (HTTP 403 or 429), `error` is `scraper_error` and `message` starts with "Parkers is blocking this server". Do not retry straight away.
 - **Frontend uses:** `make`, `reg_plate`, `vehicle_full_name`, `vehicle_image`, `vehicle_details`, `prices`, `screenshot_url`
 
 ### 4. Nationwide house price index scraper
@@ -769,7 +770,7 @@ GET /api/scrapers/idu/result/<session_id>
 - **Endpoint:** `/scrapers/mouseprice`
 - **Method:** `GET`
 - **Query parameters:** `postcode` (`str`, required)
-- **Response keys:** `postcode`, `number_of_sales`, `average_price`, `avg_psqm`, `parse_success`, `no_results`, `no_results_reason`, `url`, `html_file`, `screenshot_url`, and `error` when the page could not be read.
+- **Response keys:** `postcode`, `number_of_sales`, `average_price`, `avg_psqm`, `parse_success`, `no_results`, `no_results_reason`, `url`, `screenshot_url`, and `error` when the page could not be read.
 - **Non-success results:**
   - no data for the postcode: `no_results: true` with `no_results_reason`, figures `"N/A"`, no `error`;
   - a page read with none of the figures (for example a bot check that never cleared): `parse_success: false` with `error`;

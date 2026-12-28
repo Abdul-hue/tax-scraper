@@ -26,7 +26,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple, Sequence
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -34,6 +34,7 @@ from playwright.sync_api import sync_playwright
 
 from ..common.atomic import atomic_write_json
 from ..common.browser import get_browser_args
+from ..common.adblock import ad_block_args
 from ..common.cleanup import close_quietly_on_error
 from ..common.naming import evidence_name
 from .models import RightmoveResult
@@ -334,7 +335,10 @@ class RightmoveScraper:
         pc = extract_postcode(postcode)
         if not pc:
             raise ValueError(f"Not a valid UK postcode: {postcode!r}")
-        options = self._with_retries(lambda page, proxy: self._lookup_postcode(page, pc))
+        # Only the address list is read here, so adverts are not needed. The
+        # estimate search (signed in) loads its pages as before.
+        options = self._with_retries(lambda page, proxy: self._lookup_postcode(page, pc),
+                                     extra_args=ad_block_args())
         return [{"address": text, "details_url": url} for url, text in options]
 
     # ── Retry / browser plumbing ─────────────────────────────────────────────
@@ -346,22 +350,23 @@ class RightmoveScraper:
             routes.append(None)
         return routes
 
-    def _with_retries(self, flow):
+    def _with_retries(self, flow, extra_args: Sequence[str] = ()):
         last_error: Optional[Exception] = None
         for proxy in self._routes():
             label = proxy["label"] if proxy else "direct"
             try:
                 logger.info("Rightmove: trying route %s", label)
-                return self._run_in_browser(proxy, flow)
+                return self._run_in_browser(proxy, flow, extra_args=extra_args)
             except (RightmoveBlockedError, PlaywrightTimeoutError) as e:
                 last_error = e
                 logger.warning("Rightmove: route %s failed: %s", label, e)
                 time.sleep(random.uniform(2, 5))
         raise RightmoveBlockedError(f"Rightmove blocked or unreachable on every route tried. Last error: {last_error}")
 
-    def _launch(self, p, proxy: Optional[dict], headless: Optional[bool] = None):
+    def _launch(self, p, proxy: Optional[dict], headless: Optional[bool] = None,
+                extra_args: Sequence[str] = ()):
         headless = self.headless if headless is None else headless
-        args = get_browser_args()
+        args = get_browser_args() + list(extra_args)
         if headless:
             # Explicit so installed Chrome (the local-machine fallback) never opens a window
             args.append("--headless=new")
@@ -395,10 +400,11 @@ class RightmoveScraper:
             **size,
         )
 
-    def _run_in_browser(self, proxy: Optional[dict], flow, headless: Optional[bool] = None):
+    def _run_in_browser(self, proxy: Optional[dict], flow, headless: Optional[bool] = None,
+                        extra_args: Sequence[str] = ()):
         headless = self.headless if headless is None else headless
         with sync_playwright() as p:
-            browser = self._launch(p, proxy, headless=headless)
+            browser = self._launch(p, proxy, headless=headless, extra_args=extra_args)
             # On a failure, a close error is logged and the original error
             # carries on: its type decides whether _with_retries tries the next
             # route (Stage 11f). Closed in `except`, not `finally`, because the
@@ -419,7 +425,7 @@ class RightmoveScraper:
             browser.close()
             return outcome
 
-    def _goto(self, page, url: str, referer: Optional[str] = None):
+    def _goto(self, page, url: str, referer: Optional[str] = None, banner_wait_ms: int = 5000):
         try:
             resp = page.goto(url, wait_until="domcontentloaded", timeout=45000, referer=referer)
         except PlaywrightError as e:
@@ -429,13 +435,16 @@ class RightmoveScraper:
         title = (page.title() or "").lower()
         if "403" in title or "forbidden" in title or "access denied" in title:
             raise RightmoveBlockedError(f"Blocked page served for {url}: {page.title()}")
-        self._clear_cookie_banner(page)
+        self._clear_cookie_banner(page, banner_wait_ms)
 
-    def _clear_cookie_banner(self, page):
-        try:
-            page.wait_for_selector("#onetrust-accept-btn-handler", timeout=5000)
-        except PlaywrightTimeoutError:
-            pass
+    def _clear_cookie_banner(self, page, wait_ms: int = 5000):
+        """``wait_ms=0``: do not wait for the banner; the script below removes
+        one that is there and stops a later one from being added."""
+        if wait_ms:
+            try:
+                page.wait_for_selector("#onetrust-accept-btn-handler", timeout=wait_ms)
+            except PlaywrightTimeoutError:
+                pass
         try:
             page.evaluate(_CLEAR_COOKIE_BANNER_JS)
         except PlaywrightError:
@@ -445,7 +454,7 @@ class RightmoveScraper:
 
     def _lookup_postcode(self, page, postcode: str) -> List[Tuple[str, str]]:
         """Steps 1-2: return [(details_url, address_text)] for the postcode."""
-        self._goto(page, TARGET_URL)
+        self._goto(page, TARGET_URL, banner_wait_ms=0)
         page.wait_for_selector("#postcodeInput", timeout=20000)
         try:
             page.wait_for_load_state("load", timeout=20000)

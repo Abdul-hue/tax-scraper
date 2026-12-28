@@ -8,6 +8,7 @@ from playwright.sync_api import sync_playwright
 from .models import NationwideQuery, NationwideResult
 from .parser import parse_results
 from ..common.browser import get_browser_args
+from ..common.adblock import ad_block_args
 from ..common.naming import evidence_name
 from ..common.cleanup import close_quietly_on_error
 from app.core.s3 import upload_screenshot_to_s3_sync
@@ -98,7 +99,7 @@ class NationwideScraper:
                 # Use common browser arguments for stability
                 browser = p.chromium.launch(
                     headless=self.headless,
-                    args=get_browser_args()
+                    args=get_browser_args() + ad_block_args()
                 )
                 try:
                     context = browser.new_context(

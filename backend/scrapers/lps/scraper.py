@@ -1,5 +1,7 @@
+import contextvars
 import logging
 import requests
+from concurrent.futures import ThreadPoolExecutor
 from bs4 import BeautifulSoup
 from datetime import datetime, timezone
 from playwright.sync_api import sync_playwright
@@ -15,6 +17,9 @@ BASE_URL = "https://valuationservices.finance-ni.gov.uk"
 
 # Batch 3 (§C.15.9, 3a-7a).
 MSG_NO_PROPERTIES = "No properties found for this search"
+
+# Detail pages read at the same time (one search can list 30 properties).
+DETAIL_WORKERS = 4
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122.0.0.0 Safari/537.36",
@@ -38,7 +43,7 @@ class LpsScraper:
 
     def scrape(self, query: LpsQuery) -> LpsResult:
         session = requests.Session()
-        session.get(f"{BASE_URL}/Property/Search", headers=HEADERS)
+        session.get(f"{BASE_URL}/Property/Search", headers=HEADERS, timeout=30)
 
         result = LpsResult(
             scraped_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -99,13 +104,7 @@ class LpsScraper:
             result.total_found = len(all_properties)
 
             # Fetch detail page for each property
-            details = []
-            for prop in all_properties:
-                try:
-                    detail = self._fetch_detail(prop.property_id, session)
-                    details.append(detail)
-                except Exception as e:
-                    details.append(LpsPropertyDetail(property_id=prop.property_id, error=str(e)))
+            details = self._fetch_details(all_properties, session)
             result.property_details = details
 
             # Batch 3 (§C.15.9, 3a-7a/c, Q32-3): an empty search and unread
@@ -137,7 +136,7 @@ class LpsScraper:
                         # Since LPS is a multi-step search, we'll just capture the search root
                         # as a fallback if the specific result URL isn't easily reachable via GET
                         search_url = f"{BASE_URL}/Property/Search"
-                        page.goto(search_url, wait_until="networkidle", timeout=30000)
+                        page.goto(search_url, wait_until="load", timeout=30000)
 
                         screenshot_bytes = page.screenshot(full_page=True)
                         result.screenshot_url = upload_screenshot_to_s3_sync(screenshot_bytes, _ss_name)
@@ -152,6 +151,21 @@ class LpsScraper:
             result.error = str(e)
 
         return result
+
+    def _fetch_details(self, properties: list, session: requests.Session) -> list:
+        """One detail per property, in the same order, a few at a time."""
+        def one(prop):
+            try:
+                return self._fetch_detail(prop.property_id, session)
+            except Exception as e:
+                return LpsPropertyDetail(property_id=prop.property_id, error=str(e))
+
+        if not properties:
+            return []
+        with ThreadPoolExecutor(max_workers=min(DETAIL_WORKERS, len(properties))) as pool:
+            # Each task keeps this request's context: log lines stay masked (RR4).
+            futures = [pool.submit(contextvars.copy_context().run, one, p) for p in properties]
+            return [f.result() for f in futures]
 
     def _fetch_detail(self, property_id: str, session: requests.Session) -> LpsPropertyDetail:
         detail = LpsPropertyDetail(property_id=property_id)
