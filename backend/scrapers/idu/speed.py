@@ -91,12 +91,19 @@ class Settler:
         self._open: set = set()
         if self.fast:
             try:
-                page.on("request", lambda request: self._open.add(request))
+                # A "ping" (sendBeacon) is a report to a tracker, not page content.
+                page.on("request", lambda request: request.resource_type != "ping" and self._open.add(request))
                 page.on("requestfinished", lambda request: self._open.discard(request))
                 page.on("requestfailed", lambda request: self._open.discard(request))
             except Exception as exc:
                 logger.warning("IDU: fast waits not set up (%s); using the fixed waits", type(exc).__name__)
                 self.fast = False
+
+    def network_was_idle(self) -> None:
+        """The browser itself just said nothing is loading. What still looks
+        open was sent by a page as it closed: Playwright never reports the end
+        of those, and on 2026-12-29 one kept every wait at its full length."""
+        self._open.clear()
 
     def wait(self, most_ms: int, *, needs: str = "", sections_open: bool = False) -> None:
         """Return once the page is still, or after ``most_ms``. ``needs``: a
@@ -110,7 +117,7 @@ class Settler:
         if not self.fast:
             self.page.wait_for_timeout(most_ms)
             return
-        last, quiet_since = None, 0.0
+        last, quiet_since, state = None, 0.0, {}
         for _ in range(max(1, most_ms // POLL_MS)):
             try:
                 state = self.page.evaluate(_STATE_JS, needs)
@@ -126,8 +133,11 @@ class Settler:
             elif (time.monotonic() - quiet_since) * 1000 >= QUIET_MS:
                 return
             if not left():
-                return
+                break
             self.page.wait_for_timeout(min(POLL_MS, left()))
+        logger.info("IDU: page not still within %d ms (open requests=%d, moving or loading=%s, "
+                    "closed sections=%s, changes=%s)", most_ms, len(self._open), state.get("busy"),
+                    state.get("collapsed"), state.get("changes"))
 
 
 class StepTimes:

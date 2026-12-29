@@ -7,7 +7,6 @@ name, date or search number (RR4).
 """
 from __future__ import annotations
 
-import io
 import logging
 import re
 import unicodedata
@@ -46,16 +45,13 @@ def _dob_on_page(text: str, config) -> Optional[bool]:
 
 
 def _pdf_number(pdf: Optional[bytes], search_id: str) -> Optional[bool]:
-    """Does the PDF's own title carry this search's number? None: cannot tell."""
+    """Does the PDF's own title ("IDU-<number>") carry this search's number?
+    None: cannot tell. Read from the raw bytes, where the title is plain text
+    or UTF-16: a PDF library wrote hundreds of debug lines per search."""
     if not pdf or not search_id:
         return None
-    try:
-        import pdfplumber
-        with pdfplumber.open(io.BytesIO(pdf)) as doc:
-            title = str((doc.metadata or {}).get("Title") or "")
-    except Exception:
-        return None
-    return search_id in re.findall(r"\d+", title) if re.search(r"\d", title) else None
+    numbers = re.findall(rb"IDU-(\d+)", pdf.replace(b"\x00", b""))
+    return search_id.encode() in numbers if numbers else None
 
 
 def _word(value: Optional[bool]) -> str:

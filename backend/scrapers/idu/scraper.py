@@ -134,10 +134,11 @@ class IDUScraper:
             loaded = session_mod.load_session(self.context, self.session_file)
             stale_file = None
             if loaded:
-                if speed.skip_dashboard() and session_mod.opens_search_form(self.page):
+                logged_in = session_mod.opens_search_form(self.page) if speed.skip_dashboard() else None
+                if logged_in:
                     self._form_open = True
                     return
-                if session_mod.is_session_valid(self.page):
+                if logged_in is None and session_mod.is_session_valid(self.page):
                     logger.info("Session restored from file — skipping login entirely")
                     return
                 else:
@@ -449,7 +450,11 @@ class IDUScraper:
 
         # Step 4b — Handle conflict / concurrent-session page automatically
         try:
-            self.page.wait_for_selector('[data-testid="accept"]', timeout=8000)
+            # Whichever comes first: with the dashboard up there is no conflict
+            # page to wait 8 s for.
+            self.page.locator(_LOGGED_IN_PAGES).locator("visible=true").first.wait_for(timeout=8000)
+            if not self.page.locator('[data-testid="accept"]').first.is_visible():
+                raise LookupError("no conflict page")
             print("Conflict page detected — accepting automatically...")
             self.page.click('[data-testid="accept"]')
             self.page.wait_for_load_state("networkidle", timeout=15000)
@@ -842,6 +847,7 @@ class IDUScraper:
                 # Ensure all dynamic result sections are fully loaded
                 try:
                     self.page.wait_for_load_state("networkidle", timeout=15000)
+                    settler.network_was_idle()
                 except Exception:
                     logger.debug("Network did not go idle after results, proceeding anyway")
 

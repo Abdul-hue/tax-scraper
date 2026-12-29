@@ -4,7 +4,7 @@ from pathlib import Path
 import json
 import logging
 import time
-from typing import Union
+from typing import Optional, Union
 
 from ..common.atomic import atomic_write_json
 
@@ -134,19 +134,23 @@ def load_session(context, path: Union[str, Path]) -> bool:
 SEARCH_FORM_URL = "https://idu.tracesmart.co.uk/?page=newSearch&searchtype=1"
 
 
-def opens_search_form(page, timeout_ms: int = 20000) -> bool:
+def opens_search_form(page, timeout_ms: int = 20000) -> Optional[bool]:
     """Open the search page with the saved login. True: the form is there, so
-    the login works and the dashboard need not be opened first. False (login
-    page, error, anything else): nothing is decided, `is_session_valid` is asked."""
+    the login works and the dashboard need not be opened first. False: IDU
+    shows its login page, so the login has expired. None (an error, anything
+    else): nothing is decided, `is_session_valid` is asked."""
     try:
         page.goto(SEARCH_FORM_URL, timeout=timeout_ms)
         page.wait_for_selector("#forename, #username", timeout=10000)
         if page.locator("#forename").is_visible() is True:
             logger.info("Session is valid - search page opened directly")
             return True
+        if page.locator("#username").is_visible() is True:
+            logger.info("Session expired - the login page was shown")
+            return False
     except Exception as e:
         logger.info("Search page did not open directly (%s)", type(e).__name__)
-    return False
+    return None
 
 
 def is_session_valid(page, timeout_ms: int = 30000) -> bool:

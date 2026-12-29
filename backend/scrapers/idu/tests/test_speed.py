@@ -33,7 +33,11 @@ FORM = ("<body>" + "".join(f'<input id="{f}">' for f in FIELDS)
           '\'<a href=#>1 TEST STREET, LEEDS</a>\'">Find</button><div id="addressmatch"></div>'
           '<button id="confirm-yes">Yes</button>'
           '<button id="inputbut" onclick="fetch(\'/pressed\').then(() => location = \'/?page=results&id=777\')">'
-          'Search</button>')
+          'Search</button>'
+          # Sent as the page closes, like a tracker's: Playwright never reports its end.
+          '<script>addEventListener("pagehide", () => {'
+          'fetch("/goodbye", {method: "POST", keepalive: true, body: "x"}); new Image().src = "/goodbye.png"; '
+          'navigator.sendBeacon("/goodbye", "x"); })</script>')
 
 
 def _section(name, text):
@@ -131,6 +135,8 @@ class WholeSearchTests(Site):
         print(f"fake site: old {old_s:.1f}s, new {new_s:.1f}s")
         text = "\n".join(logs.output)
         self.assertIn("IDU step times (ms): login_check=", text)
+        # Only the last 500 ms wait may run out: a still page needs 400 of them.
+        self.assertNotRegex(text, r"not still within (2000|1000|[2-9]\d{3}) ms")
         self.assertIn("name on page=yes, date of birth on page=yes", text)
         self.assertNotIn("Example", text)
 
@@ -143,13 +149,23 @@ class WholeSearchTests(Site):
         self.assertEqual((out.error, out.verdict, out.screenshot_url, out.pdf_url),
                          (None, "PASS", None, "IDU-777.pdf"))
 
-    def test_an_expired_login_goes_the_old_way(self):
+    def test_an_expired_login_logs_in_at_once(self):
         out, opened, _ = self.search("1", logged_in=False)
         self.assertEqual(out.error, "login needed")
-        self.assertEqual(opened[:2], ["/?page=newSearch&searchtype=1", "/"])
+        # The login page was shown: the dashboard is not tried as well.
+        self.assertEqual(opened, ["/?page=newSearch&searchtype=1"])
 
 
 class SettlerTests(Site):
+    def test_what_the_saved_login_check_answers(self):
+        for body, wanted in ((FORM, True), ("<input id=username>", False), ("<p>error", None)):
+            with self.subTest(wanted=wanted):
+                self.page.unroute_all()
+                self.page.route("**/*", lambda route: route.fulfill(content_type="text/html", body=body))
+                real = self.page.wait_for_selector
+                with mock.patch.object(self.page, "wait_for_selector", lambda s, timeout: real(s, timeout=1000)):
+                    self.assertIs(session.opens_search_form(self.page), wanted)
+
     def waited(self, html, most, **kw):
         self.page.set_content(html)
         settler = speed.Settler(self.page)
@@ -251,11 +267,10 @@ class PersonCheckTests(unittest.TestCase):
         self.assertTrue(line.startswith("INFO"), line)
 
     def test_pdf_number(self):
-        for title, wanted in (("IDU-777", "yes"), ("IDU-778", "NO"), ("Report", "unknown")):
-            doc = mock.MagicMock()
-            doc.__enter__.return_value.metadata = {"Title": title}
-            with mock.patch("pdfplumber.open", return_value=doc):
-                self.assertIn(f"number={wanted}", self.line("Ann O'Example 01/02/1990", search_id="777", pdf=PDF))
+        for title, wanted in (("IDU-777", "yes"), ("IDU-778", "NO"), ("IDU-7770", "NO"), ("Report", "unknown")):
+            for coded in (title.encode(), b"\xfe\xff" + title.encode("utf-16-be")):
+                self.assertIn(f"number={wanted}", self.line(
+                    "Ann O'Example 01/02/1990", search_id="777", pdf=PDF + b"/Title (" + coded + b")"))
 
     def test_it_never_raises_and_can_be_switched_off(self):
         same_person.check(None, PERSON)
