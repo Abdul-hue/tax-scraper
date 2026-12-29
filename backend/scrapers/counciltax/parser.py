@@ -109,6 +109,17 @@ def incomplete_rows_message(properties: list) -> Optional[str]:
     return f"Council tax results incomplete: {short} of {len(properties)} rows have no band or annual amount"
 
 
+#: Shown when the site could not get the data from the Valuation Office (VOA);
+#: also for a postcode that does not exist (live, Dec 2026).
+_TEMPORARY_PROBLEM = "temporary problem obtaining information"
+
+
+def is_temporary_problem(html: str) -> bool:
+    """The site has no answer for this postcode now. Not "no properties"."""
+    return _TEMPORARY_PROBLEM in " ".join(
+        BeautifulSoup(html, "html.parser").get_text(" ").split()).lower()
+
+
 def parse_error_message(html: str) -> Optional[str]:
     soup = BeautifulSoup(html, "html.parser")
     for selector in [".error", ".alert", ".message", "[class*='error']", "[class*='alert']"]:

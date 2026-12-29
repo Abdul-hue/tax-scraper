@@ -4,13 +4,15 @@ import re
 import time
 from datetime import datetime, timezone
 from typing import Optional
+from urllib.parse import urlencode
 
 from playwright.sync_api import sync_playwright
-from bs4 import BeautifulSoup
 
 from .models import CouncilTaxQuery, CouncilTaxResult, PropertyRecord
+from .parser import is_temporary_problem, parse_council_tax_results
 from ..common.browser import get_browser_args
-from ..common.adblock import ad_block_args
+from ..common.adblock import ad_block_args, ad_blocking_enabled
+from ..common.env_settings import IntSetting, env_int
 from ..common.naming import evidence_name
 from ..common.cleanup import close_quietly_on_error
 from ..common.debug_artifacts import debug_artifacts_enabled
@@ -19,6 +21,20 @@ from app.core.s3 import upload_screenshot_to_s3_sync
 logger = logging.getLogger(__name__)
 
 SEARCH_URL = "https://www.mycounciltax.org.uk/content/index"
+RESULTS_URL = "https://www.mycounciltax.org.uk/results"
+
+#: 1 (default): open the results by their own address, and do without the old
+#: Google "+1" button the page otherwise waits ~2s for (5s -> 2.5s live, Dec
+#: 2026). 0: the search form and the whole page, as before.
+FAST = IntSetting("COUNCIL_TAX_FAST", default=1, minimum=0, maximum=1)
+_BUTTON_HOSTS = ("apis.google.com", "accounts.google.com")
+
+#: Not "no properties": the site gave no answer.
+NO_ANSWER = "The council tax website could not give details for this postcode — try again later."
+
+#: Pause before asking again when the site reports a temporary problem.
+RETRY_PAUSE_SECONDS = 2
+
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -67,7 +83,8 @@ class CouncilTaxScraper:
             properties = parse_properties(html, postcode)
 
             if not properties:
-                error_msg = parse_error_message(html)
+                error_msg = (NO_ANSWER if is_temporary_problem(html)
+                             else parse_error_message(html))
                 logger.warning(f"No properties found. Page message: {error_msg}")
                 return CouncilTaxResult(
                     postcode=postcode,
@@ -97,11 +114,12 @@ class CouncilTaxScraper:
 
     def _fetch_council_tax_html(self, postcode: str, headless: bool = True) -> tuple[str, Optional[str]]:
         """Use Playwright to submit the council tax form and return (HTML, screenshot_url)."""
+        fast = env_int(FAST) == 1
         with sync_playwright() as p:
             # Use common browser arguments for stability
             browser = p.chromium.launch(
                 headless=headless,
-                args=get_browser_args() + ad_block_args()
+                args=get_browser_args() + ad_block_args(_BUTTON_HOSTS if fast else ())
             )
             # A failure opening the context or page closes the browser and
             # raises the same error as before (Stage 11f).
@@ -119,59 +137,19 @@ class CouncilTaxScraper:
                 raise
 
             try:
-                # Step 1: Navigate to the search page with retry and longer timeout
-                logger.info(f"Navigating to {SEARCH_URL}")
-                
-                max_retries = 2
-                for attempt in range(max_retries + 1):
+                if not (fast and self._open_results(page, postcode)):
+                    self._search_by_form(page, postcode)
+                elif not ad_blocking_enabled():
+                    self._dismiss_cookie_consent(page)
+
+                # The site could not get its data: ask once more.
+                if is_temporary_problem(page.content()):
+                    logger.warning("Council tax: the site reports a temporary problem — trying once more")
+                    time.sleep(RETRY_PAUSE_SECONDS)
                     try:
-                        # Using 'commit' is faster and more robust against slow sub-resources
-                        page.goto(SEARCH_URL, wait_until="commit", timeout=45000)
-                        # Now wait for the actual input element to be ready
-                        page.wait_for_selector("input[name='postcode']", timeout=30000)
-                        break
+                        page.reload(wait_until="domcontentloaded", timeout=15000)
                     except Exception as e:
-                        if attempt == max_retries:
-                            logger.error(f"Navigation to {SEARCH_URL} failed after {max_retries + 1} attempts")
-                            raise
-                        logger.warning(f"Navigation attempt {attempt + 1} failed: {e}. Retrying in 2s...")
-                        time.sleep(2)
-
-                # Step 1.5: Dismiss cookie consent if present
-                try:
-                    if page.locator(".fc-consent-root").is_visible(timeout=3000):
-                        logger.info("Cookie consent banner detected")
-                        # Try clicking the accept button first
-                        accept_btn = page.locator(".fc-cta-consent")
-                        if accept_btn.is_visible(timeout=2000):
-                            accept_btn.click()
-                            logger.info("Clicked cookie consent accept button")
-                        else:
-                            # Fallback: remove the overlay elements directly
-                            page.evaluate("""() => {
-                                const elements = document.querySelectorAll('.fc-consent-root, .fc-dialog-overlay');
-                                elements.forEach(el => el.remove());
-                                document.body.style.overflow = 'auto';
-                            }""")
-                            logger.info("Removed cookie consent overlays via JS fallback")
-                except Exception as e:
-                    logger.debug(f"Cookie consent dismissal skipped or failed: {e}")
-
-                # Step 2: Fill postcode input
-                logger.info("Filling postcode")  # RR4: never the postcode
-                page.fill("input[name='postcode']", postcode)
-
-                # Step 3: Click the Search button
-                logger.info("Submitting form")
-                # The form is a plain GET and the results page arrives complete
-                # (table or no table), so its own navigation is the thing to
-                # wait for -- not the adverts going quiet.
-                with page.expect_navigation(wait_until="domcontentloaded", timeout=45000):
-                    # Use JavaScript-based click to bypass pointer-event blocking from any remaining overlays
-                    page.eval_on_selector(
-                        "input[name='search'], input[type='submit'], button[type='submit']",
-                        "el => el.click()"
-                    )
+                        logger.warning("Council tax: second try failed (%s)", type(e).__name__)
 
                 # Step 4: Results. The short wait is a safety margin only; a
                 # postcode with no properties has no table at all.
@@ -225,4 +203,79 @@ class CouncilTaxScraper:
             finally:
                 close_quietly_on_error(browser, "browser", logger)
 
+    @staticmethod
+    def _open_results(page, postcode: str) -> bool:
+        """Open the results page by its own address (what the form's GET asks
+        for). False when it shows neither properties nor the site's "temporary
+        problem": the caller then uses the form. Never raises."""
+        try:
+            page.goto(f"{RESULTS_URL}?{urlencode({'postcode': postcode, 'search': 'Search'})}",
+                      wait_until="domcontentloaded", timeout=10000)
+            html = page.content()
+            if parse_council_tax_results(html) or is_temporary_problem(html):
+                return True
+            reason = f"{len(html)} bytes"
+        except Exception as e:                        # its text holds the postcode (RR4)
+            reason = type(e).__name__
+        logger.warning("Council tax: results address gave no results (%s) — using the search form", reason)
+        return False
 
+    def _search_by_form(self, page, postcode: str) -> None:
+        """Fill in the search form; `page` is then on the results page."""
+        # Step 1: Navigate to the search page with retry and longer timeout
+        logger.info(f"Navigating to {SEARCH_URL}")
+        
+        max_retries = 2
+        for attempt in range(max_retries + 1):
+            try:
+                # Using 'commit' is faster and more robust against slow sub-resources
+                page.goto(SEARCH_URL, wait_until="commit", timeout=45000)
+                # Now wait for the actual input element to be ready
+                page.wait_for_selector("input[name='postcode']", timeout=30000)
+                break
+            except Exception as e:
+                if attempt == max_retries:
+                    logger.error(f"Navigation to {SEARCH_URL} failed after {max_retries + 1} attempts")
+                    raise
+                logger.warning(f"Navigation attempt {attempt + 1} failed: {e}. Retrying in 2s...")
+                time.sleep(2)
+
+        self._dismiss_cookie_consent(page)
+
+        # Step 2: Fill postcode input
+        logger.info("Filling postcode")  # RR4: never the postcode
+        page.fill("input[name='postcode']", postcode)
+
+        # Step 3: Click the Search button
+        logger.info("Submitting form")
+        # The form is a plain GET and the results page arrives complete
+        # (table or no table), so its own navigation is the thing to
+        # wait for -- not the adverts going quiet.
+        with page.expect_navigation(wait_until="domcontentloaded", timeout=45000):
+            # Use JavaScript-based click to bypass pointer-event blocking from any remaining overlays
+            page.eval_on_selector(
+                "input[name='search'], input[type='submit'], button[type='submit']",
+                "el => el.click()"
+            )
+
+    @staticmethod
+    def _dismiss_cookie_consent(page) -> None:
+        """Dismiss the cookie consent box if there is one."""
+        try:
+            if page.locator(".fc-consent-root").is_visible(timeout=3000):
+                logger.info("Cookie consent banner detected")
+                # Try clicking the accept button first
+                accept_btn = page.locator(".fc-cta-consent")
+                if accept_btn.is_visible(timeout=2000):
+                    accept_btn.click()
+                    logger.info("Clicked cookie consent accept button")
+                else:
+                    # Fallback: remove the overlay elements directly
+                    page.evaluate("""() => {
+                        const elements = document.querySelectorAll('.fc-consent-root, .fc-dialog-overlay');
+                        elements.forEach(el => el.remove());
+                        document.body.style.overflow = 'auto';
+                    }""")
+                    logger.info("Removed cookie consent overlays via JS fallback")
+        except Exception as e:
+            logger.debug(f"Cookie consent dismissal skipped or failed: {e}")

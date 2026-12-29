@@ -57,6 +57,11 @@ class NoFormRegister(FakeRegister):
 
 
 class SearchFormTests(unittest.TestCase):
+    def setUp(self):                    # the form itself, not the direct address
+        patch = mock.patch.dict(os.environ, {"EIIR_DIRECT_SEARCH": "0"})
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def run_with(self, page):
         with mock.patch.object(m, "sync_playwright", _fake_playwright(page)), \
                 mock.patch.object(m, "upload_screenshot_to_s3_sync", return_value="s3://x"), \

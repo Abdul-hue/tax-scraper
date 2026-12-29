@@ -169,6 +169,14 @@ def is_results_page(html: "str | BeautifulSoup") -> bool:
                           r"|did not find (any )?results", text, re.IGNORECASE))
 
 
+def names_the_search(html: "str | BeautifulSoup", search_term: str) -> bool:
+    """True when the "We didn't find any results for 'X'" answer is about this
+    search: X is `search_term` (spaces and capitals aside)."""
+    def plain(text: str) -> str:
+        return " ".join(text.split()).casefold()
+    return f"results for '{plain(search_term)}'" in plain(_soup(html).get_text(" ", strip=True))
+
+
 def parse_total_records(html: "str | BeautifulSoup") -> Optional[int]:
     """The register's own count — "Your search returned 148 records." — or
     None when the page doesn't say (zero results, layout change)."""

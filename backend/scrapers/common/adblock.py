@@ -32,11 +32,12 @@ def ad_blocking_enabled() -> bool:
     return os.getenv(ENV_NAME, "true").strip().lower() not in _OFF
 
 
-def ad_block_args() -> list[str]:
+def ad_block_args(also: tuple[str, ...] = ()) -> list[str]:
     """Chromium launch arguments: the hosts above (and their subdomains) do not
-    resolve. Done inside the browser on purpose: a Playwright ``route`` handler
-    would run Python for every advert request and switch off the page cache."""
+    resolve, nor do ``also``, hosts one site can do without. Done inside the
+    browser on purpose: a Playwright ``route`` handler would run Python for
+    every advert request and switch off the page cache."""
     if not ad_blocking_enabled():
         return []
-    rules = ",".join(f"MAP {host} ~NOTFOUND,MAP *.{host} ~NOTFOUND" for host in _AD_HOSTS)
+    rules = ",".join(f"MAP {host} ~NOTFOUND,MAP *.{host} ~NOTFOUND" for host in _AD_HOSTS + also)
     return [f"--host-resolver-rules={rules}"]

@@ -50,8 +50,9 @@ class EiirResult:
     or until `PAGE_TIME_BUDGET_SECONDS` (45s) from the start of the search.
     `total_records` is the register's own count, `pages_read` how many pages
     were read, and `truncated` is True when more results existed than were
-    read (out of time, or a later page failed to load) — a "not_on_register"
-    verdict is then only as good as the pages read.
+    read (out of time, or a later page failed to load). With a `dob` and no
+    match, unread pages also set `error`: never a "not on the register".
+    So does a match whose case page did not open (its type is unknown).
     """
     search_term: str = ""
     forename: str = ""

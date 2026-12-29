@@ -1,3 +1,4 @@
+import base64
 import logging
 import os
 import time
@@ -10,6 +11,7 @@ from .models import EiirQuery, EiirResult, EiirRecord
 from .parser import (
     parse_html,
     is_results_page,
+    names_the_search,
     parse_results,
     parse_next_page_url,
     parse_total_records,
@@ -22,12 +24,20 @@ from ..common.browser import get_browser_args
 from ..common.naming import evidence_name
 from ..common.cleanup import close_quietly_on_error
 from ..common.debug_artifacts import debug_artifacts_enabled
+from ..common.env_settings import IntSetting, env_int
 from app.core.log_privacy import url_for_log
 from app.core.s3 import upload_screenshot_to_s3_sync
 
 logger = logging.getLogger(__name__)
 
 SEARCH_URL = "https://www.insolvencydirect.bis.gov.uk/eiir/search"
+RESULTS_URL = "https://www.insolvencydirect.bis.gov.uk/eiir/search-results/"
+
+#: 1 (default): open the results page by its own address instead of filling in
+#: the search form (4s -> about 1s live, Dec 2026). Whatever that address
+#: answers other than results for this name, the form is used as before.
+DIRECT_SEARCH = IntSetting("EIIR_DIRECT_SEARCH", default=1, minimum=0, maximum=1)
+
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -164,16 +174,21 @@ class EiirScraper:
                     # found." (see parser.is_results_page); read as zero
                     # results it was a false "not_on_register". `turns.py`
                     # tries again, then CAT is told to re-run the search.
+                    direct = env_int(DIRECT_SEARCH) == 1
                     try:
-                        html = self._submit_search(
-                            page, search_term,
-                            page_deadline - time.monotonic() if less_time else None)
+                        # Each results page is parsed once; the helpers below
+                        # share this tree (16a).
+                        html, soup = (self._open_results(page, search_term, page_deadline)
+                                      if direct else (None, None))
+                        if html is None:
+                            html = self._submit_search(
+                                page, search_term,
+                                page_deadline - time.monotonic() if less_time or direct else None)
+                            soup = parse_html(html)
                     except SearchFormError as e:          # already logged
                         result.refused = "error page" if e.answered else "no page"
                         result.error = str(e)
                         return result
-                    # Parsed once; the helpers below share this tree (16a).
-                    soup = parse_html(html)
                     if not is_results_page(soup):
                         logger.warning("EIIR search returned a non-results page (%d bytes)", len(html))
                         result.refused = "error page"
@@ -204,6 +219,7 @@ class EiirScraper:
                     result.total_records = parse_total_records(soup)
                     records, result.pages_read, result.truncated, page_failed = (
                         self._read_further_pages(page, soup, records, page_deadline))
+                    pages_unread = result.truncated
                     # Belt and braces: fewer rows than the register's own count
                     # means something was missed, however it happened.
                     if result.total_records and len(records) < result.total_records:
@@ -219,26 +235,37 @@ class EiirScraper:
                     # at its default empty list; _compute_verdict below still
                     # runs and correctly resolves this to "not_on_register" /
                     # "no_dob_provided".
+                    unopened = []
                     if records:
                         if follow:
                             near_hits = (MAX_NEAR_HIT_DETAILS
                                          if not target_dob or result.pages_read == 1 else 0)
-                            self._enrich_with_details(page, records, target_dob, near_hits)
+                            unopened = self._enrich_with_details(
+                                page, records, target_dob, near_hits,
+                                retry_until=(started if arrival is None else arrival)
+                                + TOTAL_TIME_BUDGET_SECONDS)
                         result.records = records
 
                     self._compute_verdict(result, target_dob)
 
+                    # The client is on the register, but as what? Without its
+                    # case page an IVA read "in_other_insolvency".
+                    if unopened:
+                        result.error = ("The Insolvency Register has a record with this name and date of "
+                                        "birth, but its case page did not open — re-run the search.")
                     # A later page failed: the unread pages could hold the
                     # client, so "not on the register" can't be said. A match
                     # already found stands — the missing pages can't undo it.
-                    if page_failed and not result.matched_records:
+                    elif page_failed and not result.matched_records:
                         result.error = (f"The Insolvency Register failed to return results page "
                                         f"{result.pages_read + 1} — re-run the search.")
-                    # ⚠️ NO NEW FALSE CLEARS. CAT does not read `truncated`. A
-                    # search that lost page time to waiting or extra tries used
-                    # to end as an error ("Service busy", or the error page);
-                    # with pages left unread it still must, never as a clear.
-                    elif less_time and result.truncated and not result.matched_records:
+                    # ⚠️ NO FALSE CLEARS. CAT does not read `truncated`, so a
+                    # "not_on_register" with pages left unread is an error (the
+                    # user, 2026-12-30; before, only after a long wait).
+                    # ⚠️ NOT for a mere count mismatch with every page read (a
+                    # person listed twice): re-running would never cure that.
+                    elif not result.matched_records and (
+                            (pages_unread and target_dob) or (less_time and result.truncated)):
                         result.error = ("The Insolvency Register search ran out of time before every "
                                         "results page was read — re-run the search.")
                     return result
@@ -250,6 +277,33 @@ class EiirScraper:
             logger.error("EIIR scrape failed: %s", e, exc_info=True)
             result.error = str(e)
             return result
+
+    @staticmethod
+    def _open_results(page, search_term: str, deadline: float):
+        """The first results page by its own address: (HTML, parsed tree), or
+        (None, None) when it did not answer with results for this name — the
+        caller then uses the search form. Never raises."""
+        # The site's own scheme: URL-safe base64 of the name, no padding.
+        # ⚠️ A name it cannot decode is searched as gibberish and answered "We
+        # didn't find any results for '&...'": a false clear if not checked.
+        term = base64.urlsafe_b64encode(search_term.encode("utf-8")).decode("ascii").rstrip("=")
+        wait_s = max(1, min(FORM_WAIT_SECONDS, deadline - time.monotonic()))
+        try:
+            response = page.goto(f"{RESULTS_URL}{term}/1/", wait_until="domcontentloaded",
+                                 timeout=int(wait_s * 1000))
+            html = page.content()
+            soup = parse_html(html)
+            if is_results_page(soup) and (parse_results(soup) or names_the_search(soup, search_term)):
+                try:                                  # styles, for the screenshot
+                    page.wait_for_load_state("load", timeout=5000)
+                except PlaywrightTimeoutError:
+                    logger.warning("EIIR results page 'load' event slow; continuing")
+                return html, soup
+            reason = f"HTTP {getattr(response, 'status', None)}, {len(html)} bytes"
+        except Exception as e:                        # its text holds the name (RR4)
+            reason = type(e).__name__
+        logger.warning("EIIR: results address gave no results page (%s) — using the search form", reason)
+        return None, None
 
     @staticmethod
     def _submit_search(page, search_term: str, limit_s: Optional[float] = None) -> str:
@@ -383,7 +437,8 @@ class EiirScraper:
 
     def _enrich_with_details(self, page, records: list[EiirRecord],
                              target_dob: Optional[str] = None,
-                             near_hit_budget: int = MAX_NEAR_HIT_DETAILS) -> None:
+                             near_hit_budget: int = MAX_NEAR_HIT_DETAILS,
+                             retry_until: Optional[float] = None) -> list[EiirRecord]:
         """
         For each chosen record with a detail_url, navigate to that page, parse
         it, and populate the record's structured fields. Errors on individual
@@ -392,7 +447,13 @@ class EiirScraper:
         Chosen: every record whose results-table DOB matches `target_dob`
         (the verdict needs its case page), plus up to `near_hit_budget`
         others, in register order.
+
+        A matching record's page is tried twice, the second time only before
+        `retry_until` (a time.monotonic() value; None = no limit). Returns the
+        matching records whose page still did not open.
         """
+        unopened: list[EiirRecord] = []
+
         def must_open(r: EiirRecord) -> bool:
             return bool(target_dob) and r.date_of_birth == target_dob
 
@@ -403,36 +464,61 @@ class EiirScraper:
                 if near_hit_budget <= 0:
                     continue
                 near_hit_budget -= 1
+                self._read_case_page(page, record)
+                continue
+            if self._read_case_page(page, record):
+                continue
+            left = float("inf") if retry_until is None else retry_until - time.monotonic()
+            if left > RETRY_PAUSE_SECONDS + 1:
+                time.sleep(RETRY_PAUSE_SECONDS)
+                if self._read_case_page(page, record, left - RETRY_PAUSE_SECONDS):
+                    continue
+            unopened.append(record)
+        return unopened
+
+    @staticmethod
+    def _read_case_page(page, record: EiirRecord, limit_s: float = float("inf")) -> bool:
+        """Open the record's case page and fill the record from it. True when
+        it was a case page: one with a type or a date of birth. Never raises."""
+        ends = time.monotonic() + limit_s
+
+        def wait_ms(most: int) -> int:
+            return int(max(1, min(most / 1000, ends - time.monotonic())) * 1000)
+
+        try:
+            page.goto(record.detail_url, wait_until="domcontentloaded", timeout=wait_ms(20000))
             try:
-                page.goto(record.detail_url, wait_until="domcontentloaded", timeout=20000)
-                try:
-                    page.wait_for_selector("dl, table", timeout=10000)
-                except PlaywrightTimeoutError:
-                    pass
+                page.wait_for_selector("dl, table", timeout=wait_ms(10000))
+            except PlaywrightTimeoutError:
+                pass
 
-                detail_html = page.content()
-                fields = parse_detail(detail_html)
-                record.detail_fields = fields
-
-                key_fields = extract_key_fields(fields)
-                if key_fields["dob"]:
-                    record.date_of_birth = key_fields["dob"]
-                if key_fields["last_known_address"]:
-                    record.last_known_address = key_fields["last_known_address"]
-                if key_fields["insolvency_practitioner"]:
-                    record.insolvency_practitioner = key_fields["insolvency_practitioner"]
-                if key_fields["insolvency_type"] and not record.insolvency_type:
-                    record.insolvency_type = key_fields["insolvency_type"]
-                if key_fields["court"] and not record.court:
-                    record.court = key_fields["court"]
-                if key_fields["case_number"] and not record.case_number:
-                    record.case_number = key_fields["case_number"]
-                if key_fields["date_of_order"] and not record.date_of_order:
-                    record.date_of_order = key_fields["date_of_order"]
-                if key_fields["status"] and not record.status:
-                    record.status = key_fields["status"]
-            except Exception as e:
-                logger.warning("Failed to load EIIR detail page %s: %s", url_for_log(record.detail_url), e)
+            detail_html = page.content()
+            fields = parse_detail(detail_html)
+            key_fields = extract_key_fields(fields)
+            record.detail_fields = fields
+            if key_fields["dob"]:
+                record.date_of_birth = key_fields["dob"]
+            if key_fields["last_known_address"]:
+                record.last_known_address = key_fields["last_known_address"]
+            if key_fields["insolvency_practitioner"]:
+                record.insolvency_practitioner = key_fields["insolvency_practitioner"]
+            if key_fields["insolvency_type"] and not record.insolvency_type:
+                record.insolvency_type = key_fields["insolvency_type"]
+            if key_fields["court"] and not record.court:
+                record.court = key_fields["court"]
+            if key_fields["case_number"] and not record.case_number:
+                record.case_number = key_fields["case_number"]
+            if key_fields["date_of_order"] and not record.date_of_order:
+                record.date_of_order = key_fields["date_of_order"]
+            if key_fields["status"] and not record.status:
+                record.status = key_fields["status"]
+            if key_fields["insolvency_type"] or key_fields["dob"]:
+                return True
+            logger.warning("EIIR detail page %s is not a case page (%d bytes)",
+                           url_for_log(record.detail_url), len(detail_html))
+        except Exception as e:
+            logger.warning("Failed to load EIIR detail page %s: %s", url_for_log(record.detail_url), e)
+        return False
 
     def _compute_verdict(self, result: EiirResult, target_dob: Optional[str]) -> None:
         """

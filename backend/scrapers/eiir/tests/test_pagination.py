@@ -139,6 +139,26 @@ class FakeRegister:
         return [u for u in self.visited if "/case-details/" in u]
 
 
+class BadCasePage(FakeRegister):
+    """The first `times` case pages opened raise, or are the site's error page."""
+
+    def __init__(self, times, bad, **kw):
+        super().__init__(**kw)
+        self.times, self.bad = times, bad
+
+    def goto(self, url, **kw):
+        super().goto(url, **kw)
+        if "/case-details/" in url and self.times > 0 and self.bad == "raises":
+            self.times -= 1
+            raise TimeoutError("page did not load")
+
+    def content(self):
+        if "/case-details/" in self.url and self.times > 0:
+            self.times -= 1
+            return SITE_ERROR_PAGE
+        return super().content()
+
+
 def _fake_playwright(page):
     browser = mock.MagicMock()
     browser.new_context.return_value.new_page.return_value = page
@@ -171,12 +191,20 @@ async def inline(fn, *args):
 
 
 class ReadsEveryPage(unittest.TestCase):
+    """By the search form; `ReadsEveryPageDirectly` runs all of it again by
+    the results page's own address."""
+    DIRECT = "0"
+
+    def setUp(self):
+        patch = mock.patch.dict(scraper_mod.os.environ, {"EIIR_DIRECT_SEARCH": self.DIRECT})
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def _run(self, page: FakeRegister, dob: str = CLIENT_DOB, seconds_per_page: float = 0.0,
              waited: float | None = None):
         """`seconds_per_page`: a fake clock moves on that much per page load.
         `waited`: seconds the request queued before the search began."""
-        clock = {"now": 1000.0}
+        clock = self.clock = {"now": 1000.0}
         self.pauses = []
 
         def sleep(seconds):
@@ -248,7 +276,13 @@ class ReadsEveryPage(unittest.TestCase):
         self.assertEqual(len(result.records), 150)
         self.assertEqual(result.total_records, 400)
         self.assertTrue(result.truncated)
-        self.assertEqual(result.verdict, "not_on_register")
+        self.assertIn("ran out of time", result.error)      # never a clear (2026-12-30)
+
+        found = self._run(FakeRegister(pages=40, total=400, client_on=2), seconds_per_page=3)
+        self.assertEqual((found.error, found.verdict), (None, "currently_in_iva"))
+
+        no_dob = self._run(FakeRegister(pages=40, total=400), seconds_per_page=3, dob="")
+        self.assertEqual((no_dob.error, no_dob.verdict), (None, "no_dob_provided"))
 
     def test_page_backstop(self):
         page = FakeRegister(pages=scraper_mod.MAX_RESULT_PAGES + 5, total=9999)
@@ -338,7 +372,8 @@ class ReadsEveryPage(unittest.TestCase):
         for waited in (None, 0, 10):
             with self.subTest(waited=waited):
                 result = self._run(FakeRegister(pages=40, total=400), seconds_per_page=3, waited=waited)
-                self.assertEqual((result.pages_read, result.truncated, result.error), (15, True, None))
+                self.assertEqual((result.pages_read, result.truncated), (15, True))
+                self.assertIn("ran out of time", result.error)
 
     def test_a_long_wait_that_leaves_pages_unread_is_an_error_not_a_clear(self):
         result = self._run(FakeRegister(pages=40, total=400), seconds_per_page=3, waited=20)
@@ -371,6 +406,30 @@ class ReadsEveryPage(unittest.TestCase):
         page = FakeRegister(pages=2, total=25)     # 20 rows served, register says 25
         result = self._run(page)
         self.assertTrue(result.truncated)
+        # Every page was read: not an error, a re-run would give the same.
+        self.assertEqual((result.error, result.verdict), (None, "not_on_register"))
+
+    def test_the_clients_case_page_is_tried_twice(self):
+        for bad in ("raises", "error page"):
+            for times in (1, 2):
+                with self.subTest(bad=bad, times=times):
+                    page = BadCasePage(times, bad, pages=2, total=20, client_on=2)
+                    result = self._run(page)
+                    self.assertEqual(len(page.case_pages_opened()), 2)
+                    if times == 1:
+                        self.assertEqual((result.error, result.verdict), (None, "currently_in_iva"))
+                    else:
+                        self.assertIn("case page did not open", result.error)
+
+    def test_no_second_try_at_a_case_page_without_time_for_it(self):
+        page = BadCasePage(9, "raises", pages=2, total=20, client_on=2)
+        result = self._run(page, seconds_per_page=18)       # 54 of 55s gone
+        self.assertEqual(len(page.case_pages_opened()), 1)
+        self.assertIn("case page did not open", result.error)
+
+    def test_a_strangers_case_page_that_fails_changes_nothing(self):
+        result = self._run(BadCasePage(10, "raises", pages=1, total=10))
+        self.assertEqual((result.error, result.verdict), (None, "not_on_register"))
 
     def test_screenshot_is_still_page_one(self):
         page = FakeRegister(pages=3, total=30)
@@ -411,6 +470,93 @@ class ReadsEveryPage(unittest.TestCase):
         self.assertEqual(len(page.case_pages_opened()), scraper_mod.MAX_NEAR_HIT_DETAILS)
         self.assertEqual(len(result.records), 100)
         self.assertEqual(result.verdict, "no_dob_provided")
+
+
+class ReadsEveryPageDirectly(ReadsEveryPage):
+    DIRECT = "1"
+
+    def test_the_form_is_not_used(self):
+        page = FakeRegister(pages=2, total=20, client_on=2)
+        self._run(page)
+        self.assertNotIn("search", page.visited)
+        self.assertEqual(page.visited[0], _results_url(1))
+
+    # The form is tried within the same visit, so a refusal shows up later.
+    def test_a_refused_search_waits_for_the_pause_then_tries_again(self):
+        page = FakeRegister(pages=1, total=10, client_on=1, error_page={1: 4})
+        result = self._run(page, seconds_per_page=0.2)
+        self.assertEqual((result.error, result.verdict), (None, "currently_in_iva"))
+        self.assertEqual(len(self.visits), 3)
+        for a, b in zip(self.visits, self.visits[1:]):
+            self.assertGreaterEqual(b - a, turns.REFUSED_PAUSE_SECONDS)
+
+    def test_extra_tries_that_leave_pages_unread_are_an_error_not_a_clear(self):
+        result = self._run(FakeRegister(pages=40, total=400, error_page={1: 2}), seconds_per_page=3)
+        self.assertTrue(result.truncated)
+        self.assertIn("ran out of time", result.error)
+
+    def test_a_late_try_never_waits_past_the_limit(self):
+        page = FakeRegister(pages=1, total=10, client_on=1, error_page={1: 99})
+        waits = []
+        real = page.goto
+        page.goto = lambda url, **kw: (waits.append((self.clock["now"] - 1001, kw["timeout"] / 1000)),
+                                       real(url, **kw))
+        self._run(page, seconds_per_page=1)
+        for now, wait in waits:
+            self.assertLessEqual(now + wait, scraper_mod.TOTAL_TIME_BUDGET_SECONDS + 0.01)
+
+
+class DirectAddress(unittest.TestCase):
+    """`_open_results`: only this name's results are taken from it."""
+
+    def open(self, body, name="John Smith"):
+        page = mock.MagicMock()
+        page.content.return_value = body
+        with mock.patch.object(scraper_mod.logger, "warning") as warn:
+            html, _soup = scraper_mod.EiirScraper._open_results(page, name, scraper_mod.time.monotonic() + 45)
+        self.assertNotIn("Smith", str(warn.call_args_list))
+        return html is not None, page.goto.call_args.args[0]
+
+    @staticmethod
+    def nobody(name):
+        return (f"<main><p class='govuk-body'>We didn't find any results for '{name}'. "
+                "Try searching again.</p></main>")
+
+    def test_the_address_is_the_sites_own(self):
+        # Seen live 2026-12-30, after the site's own search form.
+        for name, term in (("John Smith", TERM), ("Zo\u00eb Smith", "Wm_DqyBTbWl0aA"),
+                           ("Sean O'Brien", "U2VhbiBPJ0JyaWVu")):
+            self.assertEqual(self.open(_results_page(1, 1, 3), name), (True, f"{BASE}/eiir/search-results/{term}/1/"))
+
+    def test_nobody_found_counts_only_for_this_name(self):
+        self.assertTrue(self.open(self.nobody("John Smith"))[0])
+        self.assertTrue(self.open(self.nobody("john  SMITH"))[0])
+        self.assertTrue(self.open(self.nobody("Sean O'Brien"), "Sean O'Brien")[0])
+        self.assertFalse(self.open(self.nobody("&\ufffd\u049a+a"))[0])      # live: a name sent unencoded
+        self.assertFalse(self.open(self.nobody("John Smithson"))[0])
+
+    def test_anything_else_goes_to_the_form(self):
+        self.assertFalse(self.open(SITE_ERROR_PAGE)[0])
+        self.assertFalse(self.open("<title>Problem</title><p>Sorry")[0])
+
+    def test_a_page_that_does_not_load_goes_to_the_form(self):
+        page = FakeRegister(pages=1, total=10, client_on=1)
+        real = page.goto
+
+        def goto(url, **kw):
+            if "/search-results/" in url:
+                raise TimeoutError(f"no answer from {url}")
+            return real(url, **kw)
+        page.goto = goto
+        with mock.patch.dict(scraper_mod.os.environ, {"EIIR_DIRECT_SEARCH": "1"}), \
+                mock.patch.object(scraper_mod, "sync_playwright", _fake_playwright(page)), \
+                mock.patch.object(scraper_mod, "debug_artifacts_enabled", return_value=False), \
+                mock.patch.object(scraper_mod, "upload_screenshot_to_s3_sync", return_value="s3://shot"), \
+                self.assertLogs(scraper_mod.logger, "WARNING") as logs:
+            result = scraper_mod.EiirScraper().lookup("John", "Smith", dob=CLIENT_DOB)
+        self.assertEqual((result.error, result.verdict), (None, "currently_in_iva"))
+        self.assertIn("search", page.visited)
+        self.assertNotIn(TERM, "\n".join(logs.output))          # the name, encoded
 
 
 class PaginationParsing(unittest.TestCase):
