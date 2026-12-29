@@ -656,6 +656,34 @@ class IDUScraper:
                 except Exception:
                     pass
 
+    def _pdf_candidates(self) -> list:
+        """The page's controls that could give the report PDF, best first."""
+        candidates = self.page.evaluate(self._PDF_CANDIDATE_JS)
+        # RR4: counts only -- a control's text or link can hold the subject's details.
+        logger.info("IDU PDF: %d candidate control(s) on results page (%d mention a PDF)",
+                    len(candidates), sum(1 for c in candidates if c.get("mentions_pdf")))
+        # A bare window.print() button only opens the browser print dialog.
+        candidates = [
+            c for c in candidates
+            if c["mentions_pdf"] or "window.print" not in (c["onclick"] + c["href"]).lower()
+        ]
+        candidates.sort(key=lambda c: (not c["mentions_pdf"], not c["visible"]))
+        return candidates
+
+    @staticmethod
+    def _real_link(href: str) -> bool:
+        return bool(href) and not href.lower().startswith(("javascript:", "#", "mailto:"))
+
+    def _report_pdf_link(self) -> str:
+        """The best candidate's link, if it is one that mentions a PDF. Never raises."""
+        try:
+            best = next(iter(self._pdf_candidates()), None)
+            href = best["href"].strip() if best and best["mentions_pdf"] else ""
+        except Exception as e:
+            logger.info("IDU PDF: no early look at the PDF controls (%s)", type(e).__name__)
+            return ""
+        return href if self._real_link(href) else ""
+
     def _capture_report_pdf(self, budget_s: float = 45.0) -> Optional[bytes]:
         """Return TraceSmart's own report PDF for the results page currently
         open, or None. Never raises — the screenshot remains the fallback.
@@ -664,20 +692,10 @@ class IDUScraper:
         may navigate the results tab away.
         """
         try:
-            candidates = self.page.evaluate(self._PDF_CANDIDATE_JS)
+            candidates = self._pdf_candidates()
         except Exception as e:
             logger.warning("IDU PDF: could not scan results page for PDF controls: %s", e)
             return None
-        # RR4: counts only -- a control's text or link can hold the subject's details.
-        logger.info("IDU PDF: %d candidate control(s) on results page (%d mention a PDF)",
-                    len(candidates), sum(1 for c in candidates if c.get("mentions_pdf")))
-
-        # A bare window.print() button only opens the browser print dialog.
-        candidates = [
-            c for c in candidates
-            if c["mentions_pdf"] or "window.print" not in (c["onclick"] + c["href"]).lower()
-        ]
-        candidates.sort(key=lambda c: (not c["mentions_pdf"], not c["visible"]))
 
         deadline = time.time() + budget_s
         for c in candidates[:4]:
@@ -685,7 +703,7 @@ class IDUScraper:
             if remaining <= 2:
                 break
             href = c["href"].strip()
-            if href and not href.lower().startswith(("javascript:", "#", "mailto:")):
+            if self._real_link(href):
                 # A real link: fetch it directly rather than navigating the tab.
                 body = self._fetch_pdf_url(urljoin(self.page.url, href))
             elif c["visible"]:
@@ -844,6 +862,7 @@ class IDUScraper:
                     )
                 
                 steps.done("results")
+                settler.watch()
                 # Ensure all dynamic result sections are fully loaded
                 try:
                     self.page.wait_for_load_state("networkidle", timeout=15000)
@@ -857,6 +876,8 @@ class IDUScraper:
 
                 # ── Step 1: Set viewport large for full capture ──────────────────
                 self.page.set_viewport_size({"width": 1440, "height": 900})
+                early_pdf = speed.EarlyPdf(self.page, settler, self._report_pdf_link() if settler.steps else "")
+                speed.open_sections(self.page, settler)
 
                 # ── Step 2: Try "Open All" button — most reliable expansion path ─
                 try:
@@ -895,7 +916,8 @@ class IDUScraper:
                                 pass
 
                         # The limit is what the one-by-one waits added up to.
-                        settler.wait(1500 + (400 * opened if settler.fast else 0), sections_open=True)
+                        if opened or not settler.steps:
+                            settler.wait(1500 + (400 * opened if settler.fast else 0), sections_open=True)
                     except Exception as e2:
                         logger.warning(f"IDU: Per-heading fallback expansion failed: {e2}")
 
@@ -922,10 +944,9 @@ class IDUScraper:
                 # ── Step 5: Incremental scroll to trigger all lazy-rendered content
                 try:
                     self.page.evaluate("""
-                        (stepMs) => {
+                        ([stepMs, distance]) => {
                             return new Promise((resolve) => {
                                 let totalHeight = 0;
-                                const distance = 500;
                                 const timer = setInterval(() => {
                                     window.scrollBy(0, distance);
                                     totalHeight += distance;
@@ -936,7 +957,7 @@ class IDUScraper:
                                 }, stepMs);
                             });
                         }
-                    """, 40 if settler.fast else 100)
+                    """, [40 if settler.fast else 100, 900 if settler.steps else 500])   # 900: one screen
                     settler.wait(1000)
                     # Scroll back to top for a clean full-page screenshot
                     self.page.evaluate("window.scrollTo(0, 0)")
@@ -1008,7 +1029,7 @@ class IDUScraper:
                 # ── Step 7: TraceSmart's own report PDF ──────────────────────────
                 pdf_url = None
                 steps.done("read")
-                pdf_bytes = self._capture_report_pdf()
+                pdf_bytes = early_pdf.take() or self._capture_report_pdf()
                 steps.done("pdf")
                 if pdf_bytes:
                     _pdf_name = f"IDU-{search_id}.pdf" if search_id else f"IDU-{unique_stamp()}.pdf"

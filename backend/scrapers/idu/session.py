@@ -7,6 +7,7 @@ import time
 from typing import Optional, Union
 
 from ..common.atomic import atomic_write_json
+from . import speed
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +103,11 @@ def load_session(context, path: Union[str, Path]) -> bool:
         if origins:
             page = context.new_page()
             try:
+                if speed.fast_steps():
+                    # The storage belongs to the address, not to what the page
+                    # shows: an empty page there does, and the site is not asked.
+                    page.route("**/*", lambda route: route.fulfill(
+                        content_type="text/html", body="<!doctype html><title></title>"))
                 for entry in origins:
                     origin = entry.get("origin", "")
                     local_storage = entry.get("localStorage", [])

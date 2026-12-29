@@ -7,8 +7,10 @@ Run from backend/:
 from __future__ import annotations
 
 import contextvars
+import json
 import os
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -83,11 +85,12 @@ class Site(unittest.TestCase):
 
 
 class WholeSearchTests(Site):
-    def search(self, on, logged_in=True, upload=lambda b, n, **k: n):
-        self.env(IDU_FAST_WAITS=on, IDU_SKIP_DASHBOARD=on, IDU_BACKGROUND_UPLOAD=on)
+    def search(self, on, logged_in=True, upload=lambda b, n, **k: n, steps=None, results=RESULTS, pdf=PDF):
+        self.env(IDU_FAST_WAITS=on, IDU_SKIP_DASHBOARD=on, IDU_BACKGROUND_UPLOAD=on, IDU_FAST_STEPS=steps or on)
         context = self.browser.new_context()
         self.addCleanup(context.close)
-        opened = []
+        opened, pdfs = [], []
+        self.pdfs = pdfs
 
         def answer(route):
             url = route.request.url
@@ -96,8 +99,9 @@ class WholeSearchTests(Site):
             if url.endswith("/slow"):
                 time.sleep(0.15)
             if url.endswith(".pdf"):
-                return route.fulfill(content_type="application/pdf", body=PDF)
-            body = ("ok" if "/slow" in url or "/pressed" in url else RESULTS if "page=results" in url
+                pdfs.append(url)
+                return route.fulfill(content_type="application/pdf", body=pdf)
+            body = ("ok" if "/slow" in url or "/pressed" in url else results if "page=results" in url
                     else "<input id=username>" if not logged_in
                     else FORM if "newSearch" in url else "<a id=hd-logout-button>Log out</a>")
             route.fulfill(content_type="text/html", body=body)
@@ -105,7 +109,10 @@ class WholeSearchTests(Site):
         s = object.__new__(scraper_mod.IDUScraper)
         s.context, s.page, s.retry_limit, s.session_file = context, context.new_page(), 1, "none"
         s.page.set_default_timeout(5000)
-        s._fetch_pdf_url = lambda url: PDF if url.endswith("/report.pdf") else None
+        # The usual way of getting the PDF; `self.usual` counts its use.
+        self.usual = []
+        s._fetch_pdf_url = lambda url: self.usual.append(url) or (PDF if url.endswith("/report.pdf") else None)
+        s._click_for_pdf = lambda selector, wait_s: self.usual.append(selector) or PDF
         s._refuse_if_login_blocked = mock.Mock(side_effect=RuntimeError("login needed"))
         with mock.patch.object(scraper_mod, "upload_screenshot_to_s3_sync", side_effect=upload), \
                 mock.patch.object(session, "load_session", return_value=True), \
@@ -139,6 +146,57 @@ class WholeSearchTests(Site):
         self.assertNotRegex(text, r"not still within (2000|1000|[2-9]\d{3}) ms")
         self.assertIn("name on page=yes, date of birth on page=yes", text)
         self.assertNotIn("Example", text)
+
+    def everything(self, out):
+        self.assertIsNone(out.error)
+        self.assertEqual((out.verdict, out.pdf_url), ("PASS", "IDU-777.pdf"))
+        for part in (out.ccj, out.insolvency, out.mortality):
+            self.assertEqual(part, {"Result": "No matches found"})
+
+    def test_the_pdf_is_fetched_once_while_the_sections_open(self):
+        with self.assertLogs("scrapers.idu", "INFO") as logs:
+            out, _, _ = self.search("1")
+        self.everything(out)
+        self.assertEqual((len(self.pdfs), self.usual), (1, []))
+        self.assertIn("opened 4 section(s) together", "\n".join(logs.output))
+
+    def test_steps_off_is_the_version_before(self):
+        out, _, _ = self.search("1", steps="0")
+        self.everything(out)
+        self.assertEqual((self.pdfs, len(self.usual)), ([], 1))
+
+    def test_what_cannot_be_fetched_early_is_got_the_usual_way(self):
+        link = '<a href="/report.pdf">Download PDF</a>'
+        for name, change, pdf in (
+                ("a button", {link: "<button>Save PDF</button>"}, PDF),
+                ("another site", {link: link.replace("/report", "https://other.invalid/report")}, PDF),
+                ("not a PDF", {}, b"<p>Please wait")):
+            with self.subTest(name):
+                page = RESULTS
+                for old, new in change.items():
+                    page = page.replace(old, new)
+                out, _, _ = self.search("1", results=page, pdf=pdf)
+                self.everything(out)
+                self.assertEqual(len(self.usual), 1)
+
+    def test_what_loads_only_when_scrolled_to_is_still_read(self):
+        late = """<div style="height:3000px"></div><div id="res-goneaway-body" style="height:20px"></div>
+            <div style="height:3000px"></div><script>
+            new IntersectionObserver((seen, watcher) => {
+                if (!seen[0].isIntersecting) return;
+                watcher.disconnect();
+                fetch('/slow').then(() => { seen[0].target.innerHTML = '<div class=res-profile-row>'
+                    + '<span class=res-profile-item>Smartdepart:</span>'
+                    + '<span class=res-profile-val-norm>No matches found</span></div>'; });
+            }).observe(document.getElementById('res-goneaway-body'));</script>"""
+        out, _, _ = self.search("1", results=RESULTS.replace('<div style="height:3000px"></div>', late))
+        self.everything(out)
+        self.assertEqual(out.gone_away, {"Smartdepart": "No matches found"})
+
+    def test_a_section_that_ignores_the_joint_click_is_clicked_alone(self):
+        out, _, _ = self.search("1", results=RESULTS.replace(
+            'onclick="openIt(this, \'ccj\')"', 'onclick="event.isTrusted && openIt(this, \'ccj\')"'))
+        self.everything(out)
 
     def test_one_failed_upload_does_not_lose_the_other(self):
         def upload(body, name, **kw):
@@ -215,6 +273,27 @@ class SettlerTests(Site):
         speed.Settler(page).wait(2000)
         page.wait_for_timeout.assert_called_once_with(2000)
         page.on.assert_not_called()
+
+
+class RestoreTests(Site):
+    def test_the_saved_login_is_restored_without_asking_the_site(self):
+        state = {"cookies": [{"name": "sid", "value": "1", "domain": "idu.invalid", "path": "/"}],
+                 "origins": [{"origin": "http://idu.invalid", "localStorage": [{"name": "k", "value": "v'1"}]}]}
+        for on, asked in (("1", 0), ("0", 1)):
+            with self.subTest(on=on), tempfile.TemporaryDirectory() as tmp:
+                self.env(IDU_FAST_STEPS=on)
+                context, requests = self.browser.new_context(), []
+                self.addCleanup(context.close)
+                context.route("**/*", lambda route: requests.append(1) or route.fulfill(
+                    content_type="text/html", body="<p>site"))
+                path = Path(tmp) / "s.json"
+                path.write_text(json.dumps(state), encoding="utf-8")
+                self.assertTrue(session.load_session(context, path))
+                self.assertEqual(len(requests), asked)
+                page = context.new_page()
+                page.goto("http://idu.invalid/")
+                self.assertEqual(page.evaluate("[localStorage.getItem('k'), document.cookie, document.body.innerText]"),
+                                 ["v'1", "sid=1", "site"])
 
 
 class UploadTests(unittest.TestCase):
