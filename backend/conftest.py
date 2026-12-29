@@ -11,6 +11,8 @@ Test infrastructure only; no production code reads this file.
   running (the LR BG result writer) gets an isolated temporary lock directory
   for the whole session, never ``backend/output/locks``. Tests that start
   capacity control pass their own lock directory and are unaffected.
+- The gap between EIIR searches is off, and its file is never written under
+  ``backend/output``. Tests of the gap set it themselves.
 """
 from __future__ import annotations
 
@@ -32,6 +34,17 @@ def _isolated_lock_dir():
     else:
         os.environ["SCRAPER_LOCK_DIR"] = saved
     shutil.rmtree(tmp, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_eiir_gap(tmp_path_factory):
+    from scrapers.eiir import scraper
+    from scrapers.mouseprice_pace import Pace
+    patch = pytest.MonkeyPatch()
+    patch.setenv("EIIR_GAP_SECONDS", "0")
+    patch.setattr(scraper, "PACE", Pace(tmp_path_factory.mktemp("eiir_pace"), gap=scraper.GAP, site="EIIR"))
+    yield
+    patch.undo()
 
 
 @pytest.fixture(autouse=True, scope="module")

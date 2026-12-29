@@ -771,7 +771,8 @@ GET /api/scrapers/idu/result/<session_id>
 - **`verdict`** (with a `dob`): `currently_in_iva`, `in_other_insolvency` (name and date of birth match, not an IVA), `not_on_register` (no name and date-of-birth match) or `no_dob_provided`. `in_iva` is true only for `currently_in_iva`.
 - **Truncation:** the register lists 10 results a page; pages are read for up to 45 s from the start of the search, and no later than 55 s after the request arrived. `truncated: true` means more results existed than were read, so a `not_on_register` verdict covers only `pages_read` pages. Check `truncated` before relying on a clear result.
 - **Errors:** a failed search or a page that is not a results page sets `error`. An error page never reads as a clear result: the search is tried up to 4 times while time allows, then `error` is set. A search that waited over 10 s for a browser, or needed a third try, and then could not read every page also sets `error` unless the client was found. Treat any `error` as no answer, whatever `verdict` says.
-- **Waiting:** a search waits up to `EIIR_QUEUE_TIMEOUT` (default 20 s) for a free browser, then answers `Service busy`.
+- **Waiting:** a search waits up to `EIIR_QUEUE_TIMEOUT` (default 20 s) for a free browser, then answers `Service busy`. Searches start at least `EIIR_GAP_SECONDS` apart (default 2, 0 to 10, 0 = no gap), shared by both workers; several still run together.
+- **No search page:** when the register does not show its search form within 8 s, the search is tried once more, then `error` is set.
 
 ### 12. Mouseprice area summary
 - **Endpoint:** `/scrapers/mouseprice`

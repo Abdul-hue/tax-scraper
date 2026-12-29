@@ -3,6 +3,7 @@ import os
 import random
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
@@ -23,6 +24,8 @@ from ..common.browser import get_browser_args
 from ..common.naming import evidence_name
 from ..common.cleanup import close_quietly_on_error
 from ..common.debug_artifacts import debug_artifacts_enabled
+from ..common.env_settings import IntSetting
+from ..mouseprice_pace import Pace, TooManyRequestsError
 from app.core.log_privacy import url_for_log
 from app.core.s3 import upload_screenshot_to_s3_sync
 
@@ -61,6 +64,31 @@ RETRY_PAUSE_SECONDS = 2
 #: LAST_TRY_SECONDS would be left.
 SEARCH_RETRY_PAUSES = (RETRY_PAUSE_SECONDS, 4, 8)
 LAST_TRY_SECONDS = 10
+
+#: The search form normally shows in a second or two. On 2026-12-29, just after
+#: four good searches, four more waited 20s each for a form that never came and
+#: held every browser. After this long it is given up and tried once more: no
+#: longer in all than that one wait.
+FORM_WAIT_SECONDS = 8
+FORM_TRIES = 2
+
+#: The site's error page, wherever it answers with it.
+SITE_ERROR_TEXT = "The specified URL cannot be found"
+
+#: Searches (each try too) start at least this far apart, across both workers.
+#: Up to four still run together. After PACE.max_wait_s a search goes anyway.
+GAP = IntSetting("EIIR_GAP_SECONDS", default=2, minimum=0, maximum=10, unit="seconds")
+PACE = Pace(Path(__file__).resolve().parents[2] / "output" / "eiir", gap=GAP,
+            site="EIIR", max_wait_s=10)
+
+
+class SearchFormError(Exception):
+    """The register did not show its search form; nothing was searched.
+    ``answered``: it sent its error page, rather than nothing we know."""
+
+    def __init__(self, answered: bool) -> None:
+        super().__init__("The Insolvency Register did not show its search page — re-run the search.")
+        self.answered = answered
 
 #: Case pages opened for results whose results-table DOB does NOT match the
 #: client's (near hits, strangers). A result whose table DOB matches is always
@@ -156,28 +184,37 @@ class EiirScraper:
                     attempt = 0
                     while True:
                         attempt += 1
-                        if attempt <= 2:
-                            html = self._submit_search(page, search_term)
-                        else:
+                        if self._wait_turn() or attempt > 2:
                             less_time = True
-                            html = self._submit_search(page, search_term,
-                                                       page_deadline - time.monotonic())
-                        # Parsed once; the helpers below share this tree (16a).
-                        soup = parse_html(html)
-                        if is_results_page(soup):
-                            break
-                        logger.warning("EIIR search returned a non-results page "
-                                       "(attempt %d, %d bytes)", attempt, len(html))
+                        form_error = None
+                        try:
+                            if attempt <= 2:
+                                html = self._submit_search(page, search_term)
+                            else:
+                                html = self._submit_search(page, search_term,
+                                                           page_deadline - time.monotonic())
+                        except SearchFormError as e:
+                            form_error, less_time = e, True         # already logged
+                        else:
+                            # Parsed once; the helpers below share this tree (16a).
+                            soup = parse_html(html)
+                            if is_results_page(soup):
+                                break
+                            logger.warning("EIIR search returned a non-results page "
+                                           "(attempt %d, %d bytes)", attempt, len(html))
                         pause = None
-                        if attempt <= len(SEARCH_RETRY_PAUSES):
+                        tries = (FORM_TRIES if form_error and not form_error.answered
+                                 else len(SEARCH_RETRY_PAUSES) + 1)
+                        if attempt < tries:
                             pause = SEARCH_RETRY_PAUSES[attempt - 1]
                             if attempt >= 2:
                                 pause *= random.uniform(1, 1.25)
                                 if page_deadline - time.monotonic() < pause + LAST_TRY_SECONDS:
                                     pause = None
                         if pause is None:
-                            result.error = ("The Insolvency Register returned an error page instead of "
-                                            "results — re-run the search.")
+                            result.error = str(form_error) if form_error else (
+                                "The Insolvency Register returned an error page instead of "
+                                "results — re-run the search.")
                             return result
                         time.sleep(pause)
 
@@ -263,8 +300,18 @@ class EiirScraper:
                 return most
             return int(max(1, min(most / 1000, ends - time.monotonic())) * 1000)
 
-        page.goto(SEARCH_URL, wait_until="commit", timeout=wait_ms(45000))
-        page.wait_for_selector("input#searchTerm", timeout=wait_ms(20000))
+        response = page.goto(SEARCH_URL, wait_until="commit", timeout=wait_ms(45000))
+        try:
+            shown = page.wait_for_selector(
+                f'input#searchTerm, body:has-text("{SITE_ERROR_TEXT}")',
+                timeout=wait_ms(FORM_WAIT_SECONDS * 1000))
+            answered = shown is not None and shown.evaluate("e => e.tagName") == "BODY"
+        except PlaywrightTimeoutError:
+            EiirScraper._log_unknown_page(page, response, "no search form")
+            raise SearchFormError(answered=False) from None
+        if answered:
+            EiirScraper._log_unknown_page(page, response, "site error page")
+            raise SearchFormError(answered=True)
 
         page.fill("input#searchTerm", search_term)
         page.click("button#searchButton")
@@ -274,6 +321,30 @@ class EiirScraper:
         except PlaywrightTimeoutError:
             logger.warning("Network did not go idle after search submit — continuing")
         return page.content()
+
+    @staticmethod
+    def _wait_turn() -> bool:
+        """Wait for this search's turn (EIIR_GAP_SECONDS). True if it had to
+        wait. Never fails a search: too long a queue goes ahead anyway."""
+        asked = time.monotonic()
+        try:
+            PACE.wait_turn()
+        except TooManyRequestsError:
+            logger.warning("EIIR: gap between searches not kept (the turn is too far away)")
+        except Exception as e:
+            logger.warning("EIIR: gap between searches not kept (%s)", type(e).__name__)
+        return time.monotonic() - asked > 0.5
+
+    @staticmethod
+    def _log_unknown_page(page, response, what: str) -> None:
+        """What the register sent instead of its search form. Nothing has been
+        typed yet, so the page cannot hold the client's name (RR4)."""
+        try:
+            title, size = page.title()[:80], len(page.content())
+        except Exception as e:
+            title, size = f"<unreadable: {type(e).__name__}>", -1
+        logger.warning("EIIR: %s (HTTP %s, title %r, %d bytes)", what,
+                       getattr(response, "status", None), title, size)
 
     @staticmethod
     def _capture_screenshot(page) -> Optional[str]:

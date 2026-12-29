@@ -10,6 +10,9 @@ The next allowed time is one small file under ``output/mouseprice``, changed
 under a file lock that is held for milliseconds, never while waiting. If the
 file or the lock cannot be used the visit goes ahead: this is manners, not a
 safety check. Nothing here knows or logs a postcode (RR4).
+
+The Insolvency Register scraper keeps its own gap with the same class
+(``EIIR_GAP_SECONDS``, `eiir/scraper.py`), in its own folder.
 """
 from __future__ import annotations
 
@@ -46,7 +49,9 @@ class TooManyRequestsError(Exception):
 
 
 class Pace:
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, gap: IntSetting = GAP, site: str = "Mouseprice",
+                 max_wait_s: float = MAX_WAIT_S) -> None:
+        self.gap, self.site, self.max_wait_s = gap, site, max_wait_s
         self.file = Path(folder) / "pace.json"
         self.lock = Path(folder) / "pace.lock"
 
@@ -77,18 +82,18 @@ class Pace:
     def wait_turn(self) -> None:
         """Return when a visit may start. Raises ``TooManyRequestsError`` when
         that is further away than a search can wait."""
-        gap = env_int(GAP)
+        gap = env_int(self.gap)
 
         def take(next_at):
             now = time.time()
             return (None, next_at - now) if next_at > now else (now + gap, 0.0)
 
-        give_up = time.monotonic() + MAX_WAIT_S
+        give_up = time.monotonic() + self.max_wait_s
         while True:
             try:
                 wait = self._locked(take)
             except (OSError, ValueError) as exc:        # TimeoutError is an OSError
-                logger.warning("Mouseprice: gap between searches not kept (%s)", type(exc).__name__)
+                logger.warning("%s: gap between searches not kept (%s)", self.site, type(exc).__name__)
                 return
             if wait <= 0:
                 return
