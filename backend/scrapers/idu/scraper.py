@@ -18,7 +18,7 @@ from ..common.browser import get_browser_args
 from ..common.naming import evidence_name, unique_stamp
 from .address_match import NoAddressMatchError, match_address_link
 from .checks import InvalidSearchError, normal_gender
-from . import otp_guard, trusted_device
+from . import otp_guard, survey, trusted_device
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +111,7 @@ class IDUScraper:
                             " AppleWebKit/537.36 (KHTML, like Gecko)"
                             " Chrome/114.0.0.0 Safari/537.36"),
             )
+            survey.hide(self.context)
             self.page: Page = self.context.new_page()
         except BaseException:
             # A partial start (guide 11f, L9): close what was opened and stop
@@ -724,6 +725,7 @@ class IDUScraper:
                                         " AppleWebKit/537.36 (KHTML, like Gecko)"
                                         " Chrome/114.0.0.0 Safari/537.36"),
                         )
+                        survey.hide(self.context)
                         self.page = self.context.new_page()
                         logger.info("Browser stack re-initialized successfully")
                     except Exception as reinit_err:

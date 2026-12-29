@@ -135,7 +135,7 @@ def _do_refresh(username: str, password: str, session_file: str) -> bool:
     from scrapers.idu import session as session_mod
     from scrapers.idu.otp_email import fetch_otp_from_email
     from scrapers.common.browser import get_browser_args
-    from scrapers.idu import otp_guard
+    from scrapers.idu import otp_guard, survey
     from app.scrapers.service import _idu_operation_lock
 
     logger.info("[SessionKeeper] Starting refresh check...")
@@ -160,6 +160,7 @@ def _do_refresh(username: str, password: str, session_file: str) -> bool:
                     " Chrome/114.0.0.0 Safari/537.36"
                 ),
             )
+            survey.hide(context)
             page = context.new_page()
 
             try:
