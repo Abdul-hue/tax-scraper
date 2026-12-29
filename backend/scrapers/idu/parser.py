@@ -45,9 +45,84 @@ def parse_summary_table(soup: BeautifulSoup) -> List[SummaryItem]:
             # extract label text without icon characters
             label = div.get_text(" ", strip=True)
             label = label.replace("✔", "").replace("✗", "").replace("⚠", "").strip()
+            # TraceSmart draws its cross and warning icons as a letter: "CCJ x", "CCJ !"
+            label = re.sub(r"\s+[x×✖!]$", "", label)
             if label:
                 items.append(SummaryItem(category=category, label=label, status=status))
     return items
+
+
+#: Checks where a record is bad news -> the page section with their detail.
+_ALERT_SECTIONS = {
+    "mortality": "res-mortality-body",
+    "gone away": "res-goneaway-body",
+    "ccj": "res-ccj-body",
+    "insolvency": "res-insolvency-body",
+    "company director": "res-companydirector-body",
+}
+
+
+def _is_no_match(value) -> bool:
+    return str(value).strip().rstrip(".").lower() == "no matches found"
+
+
+def _section_is_clean(soup: BeautifulSoup, body_id: str) -> bool:
+    """The section is on the page and "No matches found" is all it holds."""
+    values: List[str] = []
+    for value in parse_section_by_id(soup, body_id).values():
+        values += value if isinstance(value, list) else [value]
+    values = [v for v in values if str(v).strip()]
+    return bool(values) and all(_is_no_match(v) for v in values)
+
+
+def _pep_is_clean(soup: BeautifulSoup) -> bool:
+    """No match block, and BOTH lists (PEP, Sanction List) say "No matches found"."""
+    container = _pep_section(soup)
+    if container is None:
+        return False
+    entries, sanction_result = parse_pep_sanctions(soup)
+    said = sum(1 for text in container.stripped_strings if _is_no_match(text))
+    return not entries and _is_no_match(sanction_result) and said >= 2
+
+
+def mark_clean_checks(soup: BeautifulSoup, items: List[SummaryItem]) -> List[SummaryItem]:
+    """"not_checked" -> "pass" for an alert check that ran and found nothing.
+
+    TraceSmart gives such a check the same pink button as one with no data, so
+    the button alone cannot tell them apart; the check's own section can. Only
+    "No matches found" there makes it a pass: a missing or empty section, or
+    any other text, stays "not_checked", and an "alert" is never changed.
+    Address/identity checks are left alone: for those, nothing found means not
+    verified, not clear.
+    """
+    for item in items:
+        if item.status != "not_checked":
+            continue
+        label = item.label.lower()
+        if label in _ALERT_SECTIONS:
+            clean = _section_is_clean(soup, _ALERT_SECTIONS[label])
+        else:
+            clean = label.startswith("pep") and _pep_is_clean(soup)
+        if clean:
+            item.status = "pass"
+    return items
+
+
+_DATE_OF_SEARCH = re.compile(
+    r"Date\s+of\s+Search\s*:?\s*(\d{1,2}/\d{1,2}/\d{4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?)", re.IGNORECASE)
+
+
+def parse_date_of_search(soup: BeautifulSoup) -> str:
+    """The page's own "Date of Search", as written there ("28/12/2026 13:54"),
+    or "". Read from the text, not a CSS class. The Search Activity section is
+    skipped: its dates are those of other searches."""
+    activity = soup.select_one("#res-searchactivity-body")
+    text = " ".join(
+        s.strip() for s in soup.find_all(string=True)
+        if s.strip() and s.parent.name not in ("script", "style")
+        and (activity is None or all(p is not activity for p in s.parents)))
+    match = _DATE_OF_SEARCH.search(text)
+    return re.sub(r"\s+", " ", match.group(1)) if match else ""
 
 
 def _parse_rows(container) -> Dict[str, object]:

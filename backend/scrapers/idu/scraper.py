@@ -866,7 +866,8 @@ class IDUScraper:
                 soup = parser_mod.BeautifulSoup(html, "lxml")
 
                 verdict, score = parser_mod.parse_verdict(soup)
-                summary_items = parser_mod.parse_summary_table(soup)
+                summary_items = parser_mod.mark_clean_checks(soup, parser_mod.parse_summary_table(soup))
+                date_of_search = parser_mod.parse_date_of_search(soup)
                 address_detail = parser_mod.parse_address_section(soup)
                 credit_active = parser_mod.parse_credit_active(soup)
                 dob_ver = parser_mod.parse_dob_verification(soup)
@@ -904,6 +905,7 @@ class IDUScraper:
                     search_id = search_id,
                     verdict = verdict,
                     score = score,
+                    date_of_search = date_of_search,
                     summary_items = summary_items,
                     address_detail = address_detail,
                     credit_active = credit_active,

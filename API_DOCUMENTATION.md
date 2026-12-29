@@ -667,6 +667,8 @@ GET /api/scrapers/idu/result/<session_id>
 - **Important note:** the IDU result model contains `config`, but the current `to_dict()` does not expose it, so `config` is not in the API response
 - **Frontend uses:** `verdict`, `score`, `search_id`, `date_of_search`, `summary_items`, `pep_entries`, `address_detail`, `credit_active`, `dob_verification`, `property_detail`, `ccj`, `insolvency`, `company_director`, `address_links`, `screenshot_url`, `pdf_url`
 - **One search per request:** the browser scraper presses Search once and waits up to 45 s for the results. Problems before that (login, page loading) are still tried up to 3 times; after it, the error is returned and nothing is searched again
+- **`summary_items` status (browser scraper):** `pass`, `alert` or `not_checked`. An alert check (PEP & Sanction, Mortality, Gone Away, CCJ, Insolvency, Company Director) is `pass` when its section says only "No matches found", and `not_checked` when the page gives no clear answer. For the address/identity checks `not_checked` means TraceSmart did not find the person there
+- **`date_of_search` (browser scraper):** as TraceSmart writes it, e.g. `28/12/2026 13:54`; empty if the page does not show it
 - **`pdf_url`:** TraceSmart's own report PDF (`IDU-<search_id>.pdf`), uploaded to S3; `null` if it could not be captured (the screenshot is still provided)
 
 ### 8. IDU scraper start OTP flow
