@@ -160,6 +160,60 @@ class EnsureLoggedInTests(_StateFile):
         self.assertNotIn("login_failed_at", otp_guard._read_state())
 
 
+class RefusedCodeTests(EnsureLoggedInTests):
+    """2026-12-29: one refused code is tried again once, then IDU pauses."""
+
+    REFUSED = otp_guard.CodeRefusedError("IDU did not accept the one-time code")
+
+    def _run(self, *outcomes):
+        s = _bare_scraper()
+        outcomes = iter(outcomes)
+
+        def full_login(**_kwargs):
+            s._code_requested = True
+            outcome = next(outcomes)
+            if outcome is not None:
+                raise outcome
+        s._full_login = mock.Mock(side_effect=full_login)
+        return s
+
+    def test_a_second_code_that_works_pauses_nothing(self):
+        s = self._run(self.REFUSED, None)
+        s._ensure_logged_in()
+        self.assertEqual(s._full_login.call_count, 2)
+        s.context.clear_cookies.assert_called_once()
+        self.saved.assert_called_once()
+        self.assertIsNone(otp_guard.login_blocked())
+
+    def test_two_refusals_pause_and_there_is_no_third_try(self):
+        s = self._run(self.REFUSED, self.REFUSED)
+        with self.assertRaises(otp_guard.CodeRefusedError):
+            s._ensure_logged_in()
+        self.assertEqual(s._full_login.call_count, 2)
+        self.assertIn("did not accept the one-time code", otp_guard.login_blocked())
+
+    def test_another_failure_is_not_tried_again(self):
+        s = self._run(otp_guard.LoginFailedError("email was not found"))
+        with self.assertRaises(otp_guard.LoginFailedError):
+            s._ensure_logged_in()
+        self.assertEqual(s._full_login.call_count, 1)
+
+    def test_a_slow_first_try_is_not_tried_again(self):
+        s = self._run(self.REFUSED)
+        with mock.patch.object(scraper_mod, "LOGIN_RETRY_MAX_FIRST_TRY_S", -1), \
+                self.assertRaises(otp_guard.CodeRefusedError):
+            s._ensure_logged_in()
+        self.assertEqual(s._full_login.call_count, 1)
+        self.assertIsNotNone(otp_guard.login_blocked())
+
+    def test_the_search_itself_does_not_repeat_it(self):
+        s = _bare_scraper()
+        s._ensure_logged_in = mock.Mock(side_effect=self.REFUSED)
+        with mock.patch.object(scraper_mod, "upload_screenshot_to_s3_sync", return_value="s3://x"):
+            s.search(IDUConfig(forename="Emma", surname="Cooper"))
+        self.assertEqual(s._ensure_logged_in.call_count, 1)
+
+
 class SearchRetryTests(_StateFile):
 
     def setUp(self):

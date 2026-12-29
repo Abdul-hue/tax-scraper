@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import List, Optional
 from pathlib import Path
 import logging
+import re
 import time
 from urllib.parse import urlparse, parse_qs, urljoin
 
@@ -17,7 +18,7 @@ from ..common.browser import get_browser_args
 from ..common.naming import evidence_name, unique_stamp
 from .address_match import NoAddressMatchError, match_address_link
 from .checks import InvalidSearchError, normal_gender
-from . import otp_guard
+from . import otp_guard, trusted_device
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +31,13 @@ _NOT_RETRIED = (NoAddressMatchError, InvalidSearchError,
 #: ONCE per request (a search may be billed), so a slow answer is waited for
 #: instead of being asked for again: before, three presses of 15 s each.
 RESULTS_TIMEOUT_MS = 45000
+
+#: A refused one-time code is tried again only when the first try took no longer
+#: than this, so the whole search still fits in the caller's 300 s.
+LOGIN_RETRY_MAX_FIRST_TRY_S = 60
+
+#: What a login shows once no code is needed: the conflict page or the dashboard.
+_LOGGED_IN_PAGES = '[data-testid="accept"], #hd-logout-button, .newSearch'
 
 
 class NoAddressListError(Exception):
@@ -171,12 +179,16 @@ class IDUScraper:
                 # this one waited. See `otp_guard.login_blocked`.
                 self._refuse_if_login_blocked()
                 self._code_requested = False
+                self._trust_ticked = False
+                trusted_device.apply(self.context, self.session_file)
                 try:
-                    self._full_login()
+                    self._login()
                 except Exception as exc:
                     self._record_failed_login(exc)
                     raise
                 otp_guard.clear_login_failure()
+                if self._trust_ticked:
+                    trusted_device.save(self.context, self.session_file)
 
                 # ----------------------------------------------------------------
                 # Save session so ALL future runs skip login entirely
@@ -215,7 +227,99 @@ class IDUScraper:
             reason = f"the login failed after a one-time code was requested ({str(exc)[:120]})"
         otp_guard.mark_login_failed(reason)
 
-    def _full_login(self) -> None:
+    def _code_still_wanted(self, wait_s: float = 10.0) -> bool:
+        """After a code was submitted: True when TraceSmart still shows its
+        "send a code" or "enter the code" page. A page that is only slow to
+        move on is given ``wait_s``; a login that worked returns at once."""
+        deadline = time.monotonic() + wait_s
+        while True:
+            shown = any(self.page.locator(f'[data-testid="{name}"]').first.is_visible()
+                        for name in ("otp-code", "otp-send"))
+            if not shown:
+                return False
+            if time.monotonic() >= deadline:
+                return True
+            self.page.wait_for_timeout(500)
+
+    def _page_says(self) -> str:
+        """The page's heading and any error message, for the log and the error.
+        Email addresses and long numbers are masked. Never raises."""
+        try:
+            texts = self.page.locator(
+                'h1, h2, [role="alert"], [class*="error" i]').all_inner_texts()
+            text = " | ".join(dict.fromkeys(" ".join(t.split()) for t in texts if t.strip()))
+            text = re.sub(r"\S+@\S+", "<email>", text)
+            return re.sub(r"\d{4,}", "<number>", text)[:150]
+        except Exception:
+            return ""
+
+    def _login(self) -> None:
+        """`_full_login`, tried ONCE more with a fresh code when TraceSmart did
+        not accept the first (2026-12-29): one refused code should not pause IDU
+        for everyone. Any other failure, or a second refusal, is raised, and
+        the caller starts the pause -- at most two codes per failed login.
+
+        Not retried when the first try was already slow: the caller (CAT,
+        nginx) gives up after 300 s, and the retry first waits out
+        `otp_guard.OTP_MIN_INTERVAL_SECONDS` since the last code."""
+        self._refused_code = None
+        started = time.monotonic()
+        try:
+            self._full_login()
+            return
+        except otp_guard.CodeRefusedError:
+            took = time.monotonic() - started
+            if took > LOGIN_RETRY_MAX_FIRST_TRY_S:
+                logger.warning("[Scraper] One-time code not accepted after %.0fs: too late to try again", took)
+                raise
+        logger.warning("[Scraper] One-time code not accepted: trying once more with a fresh code")
+        # A half-finished login would open on the code page, not the login page.
+        self.context.clear_cookies()
+        self._full_login(code_timeout_s=60.0)
+
+    def _enter_emailed_code(self, _otp_trigger_time: float, code_timeout_s: float) -> None:
+        """Step 3: the code from the email, on the code page. Raises when none
+        arrives or TraceSmart does not accept it."""
+        from .otp_email import fetch_otp_from_email
+        logger.info("OTP field detected — auto-fetching from email...")
+        code = fetch_otp_from_email(
+            poll_interval=5.0,
+            timeout=code_timeout_s,
+            since_timestamp=_otp_trigger_time,
+        )
+        if code and code == getattr(self, "_refused_code", None):
+            raise otp_guard.LoginFailedError(
+                "no new one-time code arrived, only the one IDU did not accept")
+        if code:
+            # ⚠️ Never the code itself in the log (2026-11-13).
+            logger.info("Auto-injecting the emailed one-time code (%d digits)", len(code))
+            self.page.fill('[data-testid="otp-code"]', code)
+            if trusted_device.enabled():
+                self._trust_ticked = trusted_device.tick(self.page)
+            self.page.click('[data-testid="otp-submit"]')
+            try:
+                self.page.wait_for_load_state("networkidle", timeout=30000)
+            except Exception:
+                logger.debug("Network did not go idle after OTP submission, proceeding anyway")
+        else:
+            # A LoginFailedError: not retried in this search, and it pauses
+            # new logins (`_record_failed_login`) -- each retry asked for
+            # another code (101 on 2026-11-13).
+            raise otp_guard.LoginFailedError(
+                "the one-time code email was not found in the code mailbox within "
+                f"{code_timeout_s:.0f} seconds (OTP not received)"
+            )
+
+        # Asking for a code again = the one just entered was not accepted.
+        # Stop here: anything clicked on that page could request another code.
+        if self._code_still_wanted():
+            logger.error("[Scraper] One-time code not accepted. URL: %s | Page says: %s",
+                         self.page.url.split("?")[0], self._page_says() or "(nothing)")
+            self._refused_code = code
+            raise otp_guard.CodeRefusedError(
+                "IDU did not accept the one-time code and asked for a code again")
+
+    def _full_login(self, code_timeout_s: float = 120.0) -> None:
         """Steps 1-5 of a fresh login: credentials, the one-time code from
         email, any MFA / conflict page, and the dashboard. Raises on failure;
         sets `self._code_requested` once TraceSmart has been asked for a code.
@@ -237,8 +341,11 @@ class IDUScraper:
             # once, so a send page still loading read as "no button" and no
             # code was ever requested.
             try:
-                otp_send_btn.wait_for(state="visible", timeout=5000)
-                send_shown = True
+                # Whichever page comes first: a trusted device gets no send page.
+                self.page.locator(
+                    f'[data-testid="otp-send"], [data-testid="otp-code"], {_LOGGED_IN_PAGES}'
+                ).locator("visible=true").first.wait_for(timeout=5000)
+                send_shown = otp_send_btn.first.is_visible()
             except Exception:
                 send_shown = False
             if send_shown:
@@ -273,34 +380,16 @@ class IDUScraper:
             logger.debug("OTP send page not shown, continuing...")
 
         # Step 3 — Handle OTP input (fully automated via email)
-        self.page.wait_for_selector('[data-testid="otp-code"]', timeout=10000)
-        # The code field is up: TraceSmart has sent (or is sending) a code.
-        self._code_requested = True
-
-        from .otp_email import fetch_otp_from_email
-        logger.info("OTP field detected — auto-fetching from email...")
-        code = fetch_otp_from_email(
-            poll_interval=5.0,
-            timeout=120.0,
-            since_timestamp=_otp_trigger_time,
-        )
-        if code:
-            # ⚠️ Never the code itself in the log (2026-11-13).
-            logger.info("Auto-injecting the emailed one-time code (%d digits)", len(code))
-            self.page.fill('[data-testid="otp-code"]', code)
-            self.page.click('[data-testid="otp-submit"]')
-            try:
-                self.page.wait_for_load_state("networkidle", timeout=30000)
-            except Exception:
-                logger.debug("Network did not go idle after OTP submission, proceeding anyway")
+        # A trusted device (`trusted_device`) is asked for no code: it lands on
+        # the conflict page or the dashboard, and goes on to Step 4.
+        self.page.locator(f'[data-testid="otp-code"], {_LOGGED_IN_PAGES}').locator(
+            "visible=true").first.wait_for(timeout=10000)
+        if self.page.locator('[data-testid="otp-code"]').first.is_visible():
+            # The code field is up: TraceSmart has sent (or is sending) a code.
+            self._code_requested = True
+            self._enter_emailed_code(_otp_trigger_time, code_timeout_s)
         else:
-            # A LoginFailedError: not retried in this search, and it pauses
-            # new logins (`_record_failed_login`) -- each retry asked for
-            # another code (101 on 2026-11-13).
-            raise otp_guard.LoginFailedError(
-                "the one-time code email was not found in the code mailbox within "
-                "120 seconds (OTP not received)"
-            )
+            logger.info("[Scraper] IDU asked for no one-time code")
 
         # Step 4 — Handle /mfa/ intermediate page (device trust / additional MFA step)
         if "/mfa/" in self.page.url or "/sso/" in self.page.url:
@@ -334,12 +423,12 @@ class IDUScraper:
                         mfa_handled = True
                         break
                 if not mfa_handled:
-                    any_btn = self.page.locator("button, input[type=submit]").first
-                    if any_btn.is_visible(timeout=3000):
-                        logger.info("[Scraper] Clicking first visible MFA element as fallback")
-                        any_btn.click()
-                        self.page.wait_for_load_state("networkidle", timeout=15000)
-                        mfa_handled = True
+                    # ⚠️ NEVER CLICK A BUTTON WITHOUT KNOWING WHAT IT DOES. The
+                    # first one on the page used to be clicked here; on
+                    # 2026-12-29 that led to a page saying another code had
+                    # been sent.
+                    logger.warning("[Scraper] MFA page not recognised, nothing clicked. Page says: %s",
+                                   self._page_says() or "(nothing)")
             except Exception as mfa_err:
                 logger.warning("[Scraper] MFA handler error: %s", mfa_err)
 
@@ -380,9 +469,10 @@ class IDUScraper:
                 )
             except Exception:
                 logger.error("Dashboard detection failed. Page was already closed.")
+            says = self._page_says()
             raise otp_guard.LoginFailedError(
-                f"the login did not reach the TraceSmart dashboard after the one-time "
-                f"code (Login failed — dashboard not detected after MFA: {str(e)[:120]})"
+                f"the login did not reach the TraceSmart dashboard after "
+                f"{'the one-time code' if self._code_requested else 'signing in'} ({f'page says: {says[:60]}; ' if says else ''}Login failed — dashboard not detected after MFA: {str(e)[:120]})"
             )
 
     def _click_address_match_link(self, house: str, postcode: str, street: str = "") -> None:

@@ -173,6 +173,11 @@ class LoginFailedError(RuntimeError):
     Not retried within the same search: every retry asks for another code."""
 
 
+class CodeRefusedError(LoginFailedError):
+    """TraceSmart did not accept the one-time code. The one failed login tried
+    again, ONCE, with a fresh code (`IDUScraper._login`) before it pauses."""
+
+
 class LoginBlockedError(RuntimeError):
     """A recent failed login (`mark_login_failed`) stops this one starting."""
 
