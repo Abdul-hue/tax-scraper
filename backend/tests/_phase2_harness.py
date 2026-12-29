@@ -310,7 +310,7 @@ class FakeEiir:
     def __exit__(self, *a):
         pass
 
-    def search(self, query):
+    def search(self, query, arrival=None):
         from scrapers.eiir.models import EiirResult
         base = dict(search_term=f"{query.forename} {query.surname}".strip(), forename=query.forename,
                     surname=query.surname, dob=query.dob, scraped_at=FIXED_AT)

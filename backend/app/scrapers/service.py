@@ -741,11 +741,11 @@ async def run_eiir_scraper(
     def _run_sync():
         headless_mode = os.getenv("HEADLESS", "true").lower() == "true"
         with EiirScraper(headless=headless_mode) as scraper:
-            return scraper.search(query)
+            return scraper.search(query, arrival=arrival)
 
     # CAT gives EIIR 60 s, so it waits at most EIIR_QUEUE_TIMEOUT for a slot.
-    # Its page budget is still measured from thread start (unchanged until
-    # Phase 4, Q17). The job line also carries truncated / pages_read.
+    # A wait over 10 s is taken off its page budget (TOTAL_TIME_BUDGET_SECONDS).
+    # The job line also carries truncated / pages_read.
     s = concurrency.settings()
     try:
         result = await run_browser_job(

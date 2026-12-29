@@ -1,5 +1,6 @@
 import logging
 import os
+import random
 import time
 from datetime import datetime, timezone
 from typing import Optional
@@ -43,11 +44,23 @@ USER_AGENT = (
 #: cannot be searched by DOB — its form has one box, the name.
 PAGE_TIME_BUDGET_SECONDS = 45
 
+#: The same limit counted from the request's arrival, so time spent waiting for
+#: a free browser counts too. A wait of up to 10s leaves the full 45s above.
+TOTAL_TIME_BUDGET_SECONDS = 55
+
 #: A backstop only, should the "Next" link ever loop: 1,000 results.
 MAX_RESULT_PAGES = 100
 
 #: Pause before retrying a page the site answered with its error page.
 RETRY_PAUSE_SECONDS = 2
+
+#: The search itself: pauses before tries 2, 3 and 4 (SQA stress test of
+#: 2026-12-29: 1 of 4 searches got the error page on both of its two tries).
+#: Tries 3 and 4 get up to a quarter more, at random, so searches that failed
+#: together do not come back together, and are made only while at least
+#: LAST_TRY_SECONDS would be left.
+SEARCH_RETRY_PAUSES = (RETRY_PAUSE_SECONDS, 4, 8)
+LAST_TRY_SECONDS = 10
 
 #: Case pages opened for results whose results-table DOB does NOT match the
 #: client's (near hits, strangers). A result whose table DOB matches is always
@@ -83,7 +96,8 @@ class EiirScraper:
         query = EiirQuery(forename=forename, surname=surname, dob=dob, follow_details=follow_details)
         return self.search(query)
 
-    def search(self, query: EiirQuery) -> EiirResult:
+    def search(self, query: EiirQuery, arrival: Optional[float] = None) -> EiirResult:
+        """`arrival`: time.monotonic() when the request came in (default: now)."""
         search_term = f"{query.forename} {query.surname}".strip()
         target_dob = normalise_dob(query.dob) if query.dob else None
 
@@ -106,7 +120,13 @@ class EiirScraper:
         logger.info("Starting EIIR search (dob given=%s)", bool(target_dob))
         # From here, not from page 2: browser start-up and the search itself
         # count against CAT's 60s too.
-        page_deadline = time.monotonic() + PAGE_TIME_BUDGET_SECONDS
+        started = time.monotonic()
+        page_deadline = started + PAGE_TIME_BUDGET_SECONDS
+        # True once waiting or extra tries used up time for reading pages.
+        less_time = False
+        if arrival is not None and arrival + TOTAL_TIME_BUDGET_SECONDS < page_deadline:
+            page_deadline = arrival + TOTAL_TIME_BUDGET_SECONDS
+            less_time = True
 
         # Always follow detail pages when we need a DOB-based verdict.
         follow = query.follow_details or bool(target_dob)
@@ -130,22 +150,36 @@ class EiirScraper:
                     # ⚠️ AN ERROR PAGE IS NOT "NOBODY FOUND". The site
                     # intermittently answers with "The specified URL cannot be
                     # found." (see parser.is_results_page); read as zero
-                    # results it was a false "not_on_register". Retry once,
-                    # then fail the search so CAT asks for a re-run.
-                    for attempt in (1, 2):
-                        html = self._submit_search(page, search_term)
+                    # results it was a false "not_on_register". Retry
+                    # (SEARCH_RETRY_PAUSES), then fail the search so CAT asks
+                    # for a re-run.
+                    attempt = 0
+                    while True:
+                        attempt += 1
+                        if attempt <= 2:
+                            html = self._submit_search(page, search_term)
+                        else:
+                            less_time = True
+                            html = self._submit_search(page, search_term,
+                                                       page_deadline - time.monotonic())
                         # Parsed once; the helpers below share this tree (16a).
                         soup = parse_html(html)
                         if is_results_page(soup):
                             break
                         logger.warning("EIIR search returned a non-results page "
                                        "(attempt %d, %d bytes)", attempt, len(html))
-                        if attempt == 1:
-                            time.sleep(RETRY_PAUSE_SECONDS)
-                    else:
-                        result.error = ("The Insolvency Register returned an error page instead of "
-                                        "results — re-run the search.")
-                        return result
+                        pause = None
+                        if attempt <= len(SEARCH_RETRY_PAUSES):
+                            pause = SEARCH_RETRY_PAUSES[attempt - 1]
+                            if attempt >= 2:
+                                pause *= random.uniform(1, 1.25)
+                                if page_deadline - time.monotonic() < pause + LAST_TRY_SECONDS:
+                                    pause = None
+                        if pause is None:
+                            result.error = ("The Insolvency Register returned an error page instead of "
+                                            "results — re-run the search.")
+                            return result
+                        time.sleep(pause)
 
                     if debug_artifacts_enabled():      # SCRAPER_DEBUG_ARTIFACTS, default on
                         os.makedirs("debug", exist_ok=True)
@@ -200,6 +234,13 @@ class EiirScraper:
                     if page_failed and not result.matched_records:
                         result.error = (f"The Insolvency Register failed to return results page "
                                         f"{result.pages_read + 1} — re-run the search.")
+                    # ⚠️ NO NEW FALSE CLEARS. CAT does not read `truncated`. A
+                    # search that lost page time to waiting or extra tries used
+                    # to end as an error ("Service busy", or the error page);
+                    # with pages left unread it still must, never as a clear.
+                    elif less_time and result.truncated and not result.matched_records:
+                        result.error = ("The Insolvency Register search ran out of time before every "
+                                        "results page was read — re-run the search.")
                     return result
 
                 finally:
@@ -211,16 +252,25 @@ class EiirScraper:
             return result
 
     @staticmethod
-    def _submit_search(page, search_term: str) -> str:
-        """Open the search form, search `search_term`, return the page HTML."""
-        page.goto(SEARCH_URL, wait_until="commit", timeout=45000)
-        page.wait_for_selector("input#searchTerm", timeout=20000)
+    def _submit_search(page, search_term: str, limit_s: Optional[float] = None) -> str:
+        """Open the search form, search `search_term`, return the page HTML.
+        `limit_s`: no step waits past this many seconds from now (None: only
+        the steps' own timeouts)."""
+        ends = None if limit_s is None else time.monotonic() + limit_s
+
+        def wait_ms(most: int) -> int:
+            if ends is None:
+                return most
+            return int(max(1, min(most / 1000, ends - time.monotonic())) * 1000)
+
+        page.goto(SEARCH_URL, wait_until="commit", timeout=wait_ms(45000))
+        page.wait_for_selector("input#searchTerm", timeout=wait_ms(20000))
 
         page.fill("input#searchTerm", search_term)
         page.click("button#searchButton")
 
         try:
-            page.wait_for_load_state("networkidle", timeout=20000)
+            page.wait_for_load_state("networkidle", timeout=wait_ms(20000))
         except PlaywrightTimeoutError:
             logger.warning("Network did not go idle after search submit — continuing")
         return page.content()

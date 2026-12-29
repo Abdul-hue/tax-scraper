@@ -139,7 +139,7 @@ class _Spec:
 _SPECS: tuple[_Spec, ...] = (
     _Spec("SCRAPER_BROWSER_MAX_GLOBAL", 4, 1, 32),
     _Spec("SCRAPER_BROWSER_QUEUE_TIMEOUT", 60, 0, 300, integer=False),
-    _Spec("EIIR_QUEUE_TIMEOUT", 10, 0, 300, integer=False),
+    _Spec("EIIR_QUEUE_TIMEOUT", 20, 0, 300, integer=False),
     _Spec("SCRAPER_API_MAX_PER_WORKER", 4, 1, 32),
     _Spec("SCRAPER_API_QUEUE_TIMEOUT", 30, 0, 300, integer=False),
     _Spec("IDU_BROWSER_MAX_GLOBAL", 1, 1, 4),

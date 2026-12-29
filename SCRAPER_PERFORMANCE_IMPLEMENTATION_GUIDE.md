@@ -3401,7 +3401,7 @@ Unexpected job exception → re-raised unchanged → today's behaviour (HTTP 500
 |---|---|---|---|
 | `SCRAPER_BROWSER_MAX_GLOBAL` | 4 | both workers | Max concurrent Chromium jobs in the container |
 | `SCRAPER_BROWSER_QUEUE_TIMEOUT` | 60 (s) | per request | Max wait for a browser slot before "busy" |
-| `EIIR_QUEUE_TIMEOUT` | 10 (s) | per request | EIIR's shorter wait (CAT times out at 60 s) |
+| `EIIR_QUEUE_TIMEOUT` | 20 (s) (10 before 2026-12-29) | per request | EIIR's shorter wait (CAT times out at 60 s) |
 | `SCRAPER_API_MAX_PER_WORKER` | 4 | per worker | Max concurrent API jobs per worker |
 | `SCRAPER_API_QUEUE_TIMEOUT` | 30 (s) | per request | Max wait for an API permit |
 | `IDU_BROWSER_MAX_GLOBAL` | 1 | both workers | **Recommended** IDU browser limit (§2.11). Used if the user approves the global option (Q1) |
