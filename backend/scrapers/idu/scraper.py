@@ -18,7 +18,7 @@ from ..common.browser import get_browser_args
 from ..common.naming import evidence_name, unique_stamp
 from .address_match import NoAddressMatchError, match_address_link
 from .checks import InvalidSearchError, normal_gender
-from . import otp_guard, survey, trusted_device
+from . import otp_guard, same_person, speed, survey, trusted_device
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +66,10 @@ class IDUScraper:
     _DEFAULT_SESSION_FILE: str = str(
         Path(__file__).parent.parent.parent / "output" / "sessions" / "idu_session.json"
     )
+
+    #: True only between a login check that opened the search form itself and
+    #: the search that fills it in.
+    _form_open = False
 
     def __init__(
         self,
@@ -130,6 +134,9 @@ class IDUScraper:
             loaded = session_mod.load_session(self.context, self.session_file)
             stale_file = None
             if loaded:
+                if speed.skip_dashboard() and session_mod.opens_search_form(self.page):
+                    self._form_open = True
+                    return
                 if session_mod.is_session_valid(self.page):
                     logger.info("Session restored from file — skipping login entirely")
                     return
@@ -735,9 +742,14 @@ class IDUScraper:
                 from scrapers.idu.session_keeper import touch_activity
                 touch_activity()
 
+                steps = speed.StepTimes()
+                self._form_open = False
                 self._ensure_logged_in()
-                self.page.goto("https://idu.tracesmart.co.uk/?page=newSearch&searchtype=1", timeout=20000)
+                steps.done("login_check")
+                if not self._form_open:
+                    self.page.goto(session_mod.SEARCH_FORM_URL, timeout=20000)
                 self.page.wait_for_selector("#forename", timeout=20000)
+                self._form_open = False
 
                 # fill fields
                 self.page.fill("#forename", config.forename or "")
@@ -788,6 +800,9 @@ class IDUScraper:
                 except Exception:
                     logger.info("No addressmatch found; continuing")
 
+                steps.done("form")
+                settler = speed.Settler(self.page)
+
                 # Set BEFORE the click: a click that fails may still have been sent.
                 search_pressed = True
                 self.page.click("#inputbut")
@@ -823,6 +838,7 @@ class IDUScraper:
                         f"(url={current_url!r}, title={page_title!r})"
                     )
                 
+                steps.done("results")
                 # Ensure all dynamic result sections are fully loaded
                 try:
                     self.page.wait_for_load_state("networkidle", timeout=15000)
@@ -830,7 +846,8 @@ class IDUScraper:
                     logger.debug("Network did not go idle after results, proceeding anyway")
 
                 # Safety buffer for dynamic components
-                self.page.wait_for_timeout(2000)
+                settler.wait(2000, needs="#res-sanction-body")
+                steps.done("results_settled")
 
                 # ── Step 1: Set viewport large for full capture ──────────────────
                 self.page.set_viewport_size({"width": 1440, "height": 900})
@@ -840,7 +857,7 @@ class IDUScraper:
                     open_all = self.page.locator('input[value="Open All"]').first
                     if open_all.is_visible(timeout=3000):
                         open_all.click()
-                        self.page.wait_for_timeout(2500)
+                        settler.wait(2500, sections_open=True)
                         logger.info("IDU: Clicked 'Open All' — all sections expanded")
                     else:
                         raise Exception("Open All button not visible")
@@ -855,12 +872,15 @@ class IDUScraper:
                             '.res-profile-heading.hide-show-trigger'
                         ).all()
 
+                        opened = 0
                         for heading in collapsed_headings:
                             try:
                                 collapsed_icon = heading.locator('.icon-collapsed')
                                 if collapsed_icon.is_visible(timeout=500):
                                     heading.click()
-                                    self.page.wait_for_timeout(400)
+                                    opened += 1
+                                    if not settler.fast:
+                                        self.page.wait_for_timeout(400)
                                     logger.info(
                                         "IDU: Expanded section: %s",
                                         heading.inner_text()[:40].strip()
@@ -868,7 +888,8 @@ class IDUScraper:
                             except Exception:
                                 pass
 
-                        self.page.wait_for_timeout(1500)
+                        # The limit is what the one-by-one waits added up to.
+                        settler.wait(1500 + (400 * opened if settler.fast else 0), sections_open=True)
                     except Exception as e2:
                         logger.warning(f"IDU: Per-heading fallback expansion failed: {e2}")
 
@@ -884,7 +905,7 @@ class IDUScraper:
                     pep_collapsed = pep_heading.locator('.icon-collapsed')
                     if pep_collapsed.is_visible(timeout=2000):
                         pep_heading.click()
-                        self.page.wait_for_timeout(1000)
+                        settler.wait(1000)
                         logger.info("IDU: PEP & Sanction section force-opened via #res-sanction-profile-heading")
 
                     pep_body.wait_for(state='visible', timeout=5000)
@@ -895,7 +916,7 @@ class IDUScraper:
                 # ── Step 5: Incremental scroll to trigger all lazy-rendered content
                 try:
                     self.page.evaluate("""
-                        () => {
+                        (stepMs) => {
                             return new Promise((resolve) => {
                                 let totalHeight = 0;
                                 const distance = 500;
@@ -906,20 +927,21 @@ class IDUScraper:
                                         clearInterval(timer);
                                         resolve();
                                     }
-                                }, 100);
+                                }, stepMs);
                             });
                         }
-                    """)
-                    self.page.wait_for_timeout(1000)
+                    """, 40 if settler.fast else 100)
+                    settler.wait(1000)
                     # Scroll back to top for a clean full-page screenshot
                     self.page.evaluate("window.scrollTo(0, 0)")
-                    self.page.wait_for_timeout(500)
+                    settler.wait(500)
                     logger.info("IDU: Incremental scroll complete — all content triggered")
                 except Exception as e:
                     logger.warning(f"IDU: Scroll sequence failed: {e}")
 
                 # Capture HTML *after* all sections are expanded
                 html = self.page.content()
+                steps.done("sections")
 
                 # ── Step 6: Full-page screenshot ─────────────────────────────────
                 # Unique per run (Stage 2 helper): two runs in one second never
@@ -948,12 +970,11 @@ class IDUScraper:
                     except Exception as e2:
                         logger.warning(f"IDU: Clip fallback also failed: {e2}")
 
+                steps.done("screenshot")
+                # Uploads while the page is read and the PDF fetched; waited for below.
                 if screenshot_bytes:
-                    try:
-                        screenshot_url = upload_screenshot_to_s3_sync(screenshot_bytes, _ss_name)
-                        logger.info("IDU: Screenshot uploaded to S3: %s", screenshot_url)
-                    except Exception as e:
-                        logger.warning("IDU: S3 upload failed: %s", e)
+                    screenshot_link = speed.start_upload(
+                        lambda: upload_screenshot_to_s3_sync(screenshot_bytes, _ss_name))
 
                 soup = parser_mod.BeautifulSoup(html, "lxml")
 
@@ -980,7 +1001,9 @@ class IDUScraper:
 
                 # ── Step 7: TraceSmart's own report PDF ──────────────────────────
                 pdf_url = None
+                steps.done("read")
                 pdf_bytes = self._capture_report_pdf()
+                steps.done("pdf")
                 if pdf_bytes:
                     _pdf_name = f"IDU-{search_id}.pdf" if search_id else f"IDU-{unique_stamp()}.pdf"
                     try:
@@ -990,6 +1013,17 @@ class IDUScraper:
                         logger.info("IDU: Report PDF uploaded to S3: %s", pdf_url)
                     except Exception as e:
                         logger.warning("IDU: Report PDF S3 upload failed: %s", e)
+                steps.done("pdf_upload")
+                if screenshot_bytes:
+                    try:
+                        screenshot_url = screenshot_link()
+                        logger.info("IDU: Screenshot uploaded to S3: %s", screenshot_url)
+                    except Exception as e:
+                        logger.warning("IDU: S3 upload failed: %s", e)
+                steps.done("screenshot_upload")
+                same_person.check(soup, config, search_id, pdf_bytes)
+                steps.done("person_check")
+                steps.log()
 
                 result = IDUResult(
                     config = (config.__dict__ if hasattr(config, "__dict__") else {}),

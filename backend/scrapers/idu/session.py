@@ -131,6 +131,24 @@ def load_session(context, path: Union[str, Path]) -> bool:
         return False
 
 
+SEARCH_FORM_URL = "https://idu.tracesmart.co.uk/?page=newSearch&searchtype=1"
+
+
+def opens_search_form(page, timeout_ms: int = 20000) -> bool:
+    """Open the search page with the saved login. True: the form is there, so
+    the login works and the dashboard need not be opened first. False (login
+    page, error, anything else): nothing is decided, `is_session_valid` is asked."""
+    try:
+        page.goto(SEARCH_FORM_URL, timeout=timeout_ms)
+        page.wait_for_selector("#forename, #username", timeout=10000)
+        if page.locator("#forename").is_visible() is True:
+            logger.info("Session is valid - search page opened directly")
+            return True
+    except Exception as e:
+        logger.info("Search page did not open directly (%s)", type(e).__name__)
+    return False
+
+
 def is_session_valid(page, timeout_ms: int = 30000) -> bool:
     """Navigate to the IDU dashboard and check whether we are already logged in.
 
