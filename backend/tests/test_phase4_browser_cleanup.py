@@ -297,7 +297,7 @@ class EiirCleanupTests(_CleanupChecks, unittest.TestCase):
         if success:
             ps += [
                 mock.patch.object(m.EiirScraper, "_submit_search",
-                                  staticmethod(lambda page, term: "<html></html>")),
+                                  staticmethod(lambda page, term, limit_s=None: "<html></html>")),
                 mock.patch.object(m, "is_results_page", return_value=True),
                 mock.patch.object(m, "parse_results", return_value=[]),
                 mock.patch.object(m, "parse_total_records", return_value=0),

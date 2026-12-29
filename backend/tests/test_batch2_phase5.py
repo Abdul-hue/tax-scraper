@@ -332,11 +332,11 @@ class EiirParseOnceTests(unittest.TestCase):
         results_parses = [u for u in parses if "/search-results/" in u]
         self.assertEqual(len(results_parses), 4, results_parses)      # was 4 + 3 + 3 + 3 = 13
 
-    def test_an_error_page_retry_still_parses_each_load_once(self):
+    def test_an_error_page_is_parsed_once_and_reported(self):
         result, parses = self.run_lookup(FakeRegister(pages=2, total=20, error_page={1: 1}))
-        self.assertIsNone(result.error)
-        self.assertEqual(result.pages_read, 2)
-        self.assertEqual(len([u for u in parses if "/search-results/" in u]), 3)   # error + page 1 + page 2
+        self.assertIn("error page", result.error)
+        self.assertEqual(result.refused, "error page")      # `eiir/turns.py` tries again
+        self.assertEqual(len([u for u in parses if "/search-results/" in u]), 1)
 
 
 # ── 16a: Mouseprice's unused page read ───────────────────────────────────────

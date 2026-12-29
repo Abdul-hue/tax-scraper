@@ -691,6 +691,37 @@ class EiirTests(_Base):
         self.assertLessEqual(seen["arrival"], seen["now"])
         self.assertIs(seen["log_fields"], service._eiir_log_fields)
 
+    def test_a_refused_search_waits_without_a_browser_and_the_answer_is_unchanged(self):
+        """`eiir/turns.py`: with one browser in all, a council tax search runs
+        while the EIIR search waits to try again."""
+        from scrapers.eiir import turns
+        normal = self.run_app(lambda app: h.request(app, "eiir"), SCRAPER_BROWSER_MAX_GLOBAL=1).json()
+        tries = []
+
+        def refused_once(result):
+            if hasattr(result, "in_iva"):
+                tries.append(time.monotonic())
+                result.refused = "error page" if len(tries) == 1 else ""
+            return result
+        h.B.success_override = refused_once
+
+        async def scenario(app):
+            eiir = asyncio.ensure_future(h.request(app, "eiir"))
+            while not tries:
+                self.assertFalse(eiir.done(), "the search ended before its first try")
+                await asyncio.sleep(0.02)
+            await asyncio.sleep(0.1)
+            other = await h.request(app, "counciltax")
+            done_first = not eiir.done()
+            return other, done_first, await eiir
+        with mock.patch.object(turns, "REFUSED_PAUSE_SECONDS", 2):
+            other, done_first, eiir = self.run_app(scenario, SCRAPER_BROWSER_MAX_GLOBAL=1)
+        self.assertIsNone(other.json()["error"])
+        self.assertTrue(done_first)
+        self.assertEqual(len(tries), 2)
+        self.assertGreater(tries[1] - tries[0], 1.8)
+        self.assertEqual(eiir.json(), normal)
+
     def test_job_line_carries_truncated_and_pages_read(self):
         lines, _ = self._job_lines(lambda app: h.request(app, "eiir"))
         self.assertEqual(len(lines), 1)

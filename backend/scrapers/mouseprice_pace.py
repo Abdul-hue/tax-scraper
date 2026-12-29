@@ -12,7 +12,7 @@ file or the lock cannot be used the visit goes ahead: this is manners, not a
 safety check. Nothing here knows or logs a postcode (RR4).
 
 The Insolvency Register scraper keeps its own gap with the same class
-(``EIIR_GAP_SECONDS``, `eiir/scraper.py`), in its own folder.
+(``EIIR_GAP_SECONDS``, `eiir/turns.py`), in its own folder.
 """
 from __future__ import annotations
 
@@ -49,9 +49,8 @@ class TooManyRequestsError(Exception):
 
 
 class Pace:
-    def __init__(self, folder: Path, gap: IntSetting = GAP, site: str = "Mouseprice",
-                 max_wait_s: float = MAX_WAIT_S) -> None:
-        self.gap, self.site, self.max_wait_s = gap, site, max_wait_s
+    def __init__(self, folder: Path, gap: IntSetting = GAP, site: str = "Mouseprice") -> None:
+        self.gap, self.site = gap, site
         self.file = Path(folder) / "pace.json"
         self.lock = Path(folder) / "pace.lock"
 
@@ -79,19 +78,29 @@ class Pace:
         # Further ahead than any pause we write: the clock was changed.
         return value if value <= time.time() + LONGEST_PAUSE_S + 1 else 0.0
 
-    def wait_turn(self) -> None:
-        """Return when a visit may start. Raises ``TooManyRequestsError`` when
-        that is further away than a search can wait."""
+    def take_turn(self) -> float:
+        """0 when a visit may start now (the turn is then taken), else the
+        seconds until the next one may. Raises OSError or ValueError when the
+        file or lock cannot be used."""
         gap = env_int(self.gap)
 
         def take(next_at):
             now = time.time()
             return (None, next_at - now) if next_at > now else (now + gap, 0.0)
 
-        give_up = time.monotonic() + self.max_wait_s
+        return self._locked(take)
+
+    def pause(self, seconds: float) -> None:
+        """Nobody visits for this long. Raises like `take_turn`."""
+        self._locked(lambda next_at: (max(next_at, time.time() + seconds), None))
+
+    def wait_turn(self) -> None:
+        """Return when a visit may start. Raises ``TooManyRequestsError`` when
+        that is further away than a search can wait."""
+        give_up = time.monotonic() + MAX_WAIT_S
         while True:
             try:
-                wait = self._locked(take)
+                wait = self.take_turn()
             except (OSError, ValueError) as exc:        # TimeoutError is an OSError
                 logger.warning("%s: gap between searches not kept (%s)", self.site, type(exc).__name__)
                 return
@@ -112,6 +121,6 @@ class Pace:
         seconds = min(seconds, LONGEST_PAUSE_S)
         logger.warning("Mouseprice refused a visit (HTTP 429): pausing searches for %ds", seconds)
         try:
-            self._locked(lambda next_at: (max(next_at, time.time() + seconds), None))
+            self.pause(seconds)
         except (OSError, ValueError) as exc:
             logger.warning("Mouseprice: pause not kept (%s)", type(exc).__name__)

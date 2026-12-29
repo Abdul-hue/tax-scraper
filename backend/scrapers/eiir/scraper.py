@@ -1,9 +1,7 @@
 import logging
 import os
-import random
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Optional
 
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
@@ -24,8 +22,6 @@ from ..common.browser import get_browser_args
 from ..common.naming import evidence_name
 from ..common.cleanup import close_quietly_on_error
 from ..common.debug_artifacts import debug_artifacts_enabled
-from ..common.env_settings import IntSetting
-from ..mouseprice_pace import Pace, TooManyRequestsError
 from app.core.log_privacy import url_for_log
 from app.core.s3 import upload_screenshot_to_s3_sync
 
@@ -54,32 +50,17 @@ TOTAL_TIME_BUDGET_SECONDS = 55
 #: A backstop only, should the "Next" link ever loop: 1,000 results.
 MAX_RESULT_PAGES = 100
 
-#: Pause before retrying a page the site answered with its error page.
+#: Pause before retrying a later results page the site answered with its error
+#: page. The search itself is tried again by `turns.py`.
 RETRY_PAUSE_SECONDS = 2
-
-#: The search itself: pauses before tries 2, 3 and 4 (SQA stress test of
-#: 2026-12-29: 1 of 4 searches got the error page on both of its two tries).
-#: Tries 3 and 4 get up to a quarter more, at random, so searches that failed
-#: together do not come back together, and are made only while at least
-#: LAST_TRY_SECONDS would be left.
-SEARCH_RETRY_PAUSES = (RETRY_PAUSE_SECONDS, 4, 8)
-LAST_TRY_SECONDS = 10
 
 #: The search form normally shows in a second or two. On 2026-12-29, just after
 #: four good searches, four more waited 20s each for a form that never came and
-#: held every browser. After this long it is given up and tried once more: no
-#: longer in all than that one wait.
+#: held every browser. After this long it is given up (`turns.py` tries again).
 FORM_WAIT_SECONDS = 8
-FORM_TRIES = 2
 
 #: The site's error page, wherever it answers with it.
 SITE_ERROR_TEXT = "The specified URL cannot be found"
-
-#: Searches (each try too) start at least this far apart, across both workers.
-#: Up to four still run together. After PACE.max_wait_s a search goes anyway.
-GAP = IntSetting("EIIR_GAP_SECONDS", default=2, minimum=0, maximum=10, unit="seconds")
-PACE = Pace(Path(__file__).resolve().parents[2] / "output" / "eiir", gap=GAP,
-            site="EIIR", max_wait_s=10)
 
 
 class SearchFormError(Exception):
@@ -89,6 +70,7 @@ class SearchFormError(Exception):
     def __init__(self, answered: bool) -> None:
         super().__init__("The Insolvency Register did not show its search page — re-run the search.")
         self.answered = answered
+
 
 #: Case pages opened for results whose results-table DOB does NOT match the
 #: client's (near hits, strangers). A result whose table DOB matches is always
@@ -125,7 +107,9 @@ class EiirScraper:
         return self.search(query)
 
     def search(self, query: EiirQuery, arrival: Optional[float] = None) -> EiirResult:
-        """`arrival`: time.monotonic() when the request came in (default: now)."""
+        """One visit to the register: when it refuses, `result.refused` says so and
+        `turns.py` decides about another. `arrival`: time.monotonic() when the
+        request came in (default: now)."""
         search_term = f"{query.forename} {query.surname}".strip()
         target_dob = normalise_dob(query.dob) if query.dob else None
 
@@ -150,7 +134,7 @@ class EiirScraper:
         # count against CAT's 60s too.
         started = time.monotonic()
         page_deadline = started + PAGE_TIME_BUDGET_SECONDS
-        # True once waiting or extra tries used up time for reading pages.
+        # True once waiting or earlier tries used up time for reading pages.
         less_time = False
         if arrival is not None and arrival + TOTAL_TIME_BUDGET_SECONDS < page_deadline:
             page_deadline = arrival + TOTAL_TIME_BUDGET_SECONDS
@@ -178,45 +162,24 @@ class EiirScraper:
                     # ⚠️ AN ERROR PAGE IS NOT "NOBODY FOUND". The site
                     # intermittently answers with "The specified URL cannot be
                     # found." (see parser.is_results_page); read as zero
-                    # results it was a false "not_on_register". Retry
-                    # (SEARCH_RETRY_PAUSES), then fail the search so CAT asks
-                    # for a re-run.
-                    attempt = 0
-                    while True:
-                        attempt += 1
-                        if self._wait_turn() or attempt > 2:
-                            less_time = True
-                        form_error = None
-                        try:
-                            if attempt <= 2:
-                                html = self._submit_search(page, search_term)
-                            else:
-                                html = self._submit_search(page, search_term,
-                                                           page_deadline - time.monotonic())
-                        except SearchFormError as e:
-                            form_error, less_time = e, True         # already logged
-                        else:
-                            # Parsed once; the helpers below share this tree (16a).
-                            soup = parse_html(html)
-                            if is_results_page(soup):
-                                break
-                            logger.warning("EIIR search returned a non-results page "
-                                           "(attempt %d, %d bytes)", attempt, len(html))
-                        pause = None
-                        tries = (FORM_TRIES if form_error and not form_error.answered
-                                 else len(SEARCH_RETRY_PAUSES) + 1)
-                        if attempt < tries:
-                            pause = SEARCH_RETRY_PAUSES[attempt - 1]
-                            if attempt >= 2:
-                                pause *= random.uniform(1, 1.25)
-                                if page_deadline - time.monotonic() < pause + LAST_TRY_SECONDS:
-                                    pause = None
-                        if pause is None:
-                            result.error = str(form_error) if form_error else (
-                                "The Insolvency Register returned an error page instead of "
-                                "results — re-run the search.")
-                            return result
-                        time.sleep(pause)
+                    # results it was a false "not_on_register". `turns.py`
+                    # tries again, then CAT is told to re-run the search.
+                    try:
+                        html = self._submit_search(
+                            page, search_term,
+                            page_deadline - time.monotonic() if less_time else None)
+                    except SearchFormError as e:          # already logged
+                        result.refused = "error page" if e.answered else "no page"
+                        result.error = str(e)
+                        return result
+                    # Parsed once; the helpers below share this tree (16a).
+                    soup = parse_html(html)
+                    if not is_results_page(soup):
+                        logger.warning("EIIR search returned a non-results page (%d bytes)", len(html))
+                        result.refused = "error page"
+                        result.error = ("The Insolvency Register returned an error page instead of "
+                                        "results — re-run the search.")
+                        return result
 
                     if debug_artifacts_enabled():      # SCRAPER_DEBUG_ARTIFACTS, default on
                         os.makedirs("debug", exist_ok=True)
@@ -321,19 +284,6 @@ class EiirScraper:
         except PlaywrightTimeoutError:
             logger.warning("Network did not go idle after search submit — continuing")
         return page.content()
-
-    @staticmethod
-    def _wait_turn() -> bool:
-        """Wait for this search's turn (EIIR_GAP_SECONDS). True if it had to
-        wait. Never fails a search: too long a queue goes ahead anyway."""
-        asked = time.monotonic()
-        try:
-            PACE.wait_turn()
-        except TooManyRequestsError:
-            logger.warning("EIIR: gap between searches not kept (the turn is too far away)")
-        except Exception as e:
-            logger.warning("EIIR: gap between searches not kept (%s)", type(e).__name__)
-        return time.monotonic() - asked > 0.5
 
     @staticmethod
     def _log_unknown_page(page, response, what: str) -> None:

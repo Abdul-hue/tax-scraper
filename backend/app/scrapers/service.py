@@ -730,6 +730,7 @@ async def run_eiir_scraper(
     arrival = time.monotonic()
     from scrapers.eiir.scraper import EiirScraper
     from scrapers.eiir.models import EiirQuery
+    from scrapers.eiir import turns
 
     query = EiirQuery(
         forename=forename,
@@ -743,15 +744,20 @@ async def run_eiir_scraper(
         with EiirScraper(headless=headless_mode) as scraper:
             return scraper.search(query, arrival=arrival)
 
-    # CAT gives EIIR 60 s, so it waits at most EIIR_QUEUE_TIMEOUT for a slot.
-    # A wait over 10 s is taken off its page budget (TOTAL_TIME_BUDGET_SECONDS).
-    # The job line also carries truncated / pages_read.
-    s = concurrency.settings()
-    try:
-        result = await run_browser_job(
+    # CAT gives EIIR 60 s. First the search's turn at the register, holding no
+    # browser (`turns.py`), then at most EIIR_QUEUE_TIMEOUT for a slot. A wait
+    # over 10 s is taken off its page budget (TOTAL_TIME_BUDGET_SECONDS).
+    # The job line also carries truncated / pages_read; each try has its own.
+    async def _run_once():
+        s = concurrency.settings()
+        left = max(1, round(arrival + turns.LAST_START_SECONDS - time.monotonic()))
+        return await run_browser_job(
             "eiir", _run_sync, arrival=arrival,
-            queue_timeout_s=s.eiir_queue_timeout if s is not None else None,
+            queue_timeout_s=min(s.eiir_queue_timeout, left) if s is not None else None,
             log_fields=_eiir_log_fields)
+
+    try:
+        result = await turns.search(_run_once, arrival, concurrency.is_stopping, _in_file_thread)
     except CapacityBusy as exc:
         _busy_warning("eiir", exc)
         from scrapers.eiir.models import EiirResult

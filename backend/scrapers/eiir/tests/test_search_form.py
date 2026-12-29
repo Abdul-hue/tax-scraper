@@ -7,6 +7,7 @@ Run from backend/:
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import tempfile
@@ -19,9 +20,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, sync_playwright  # noqa: E402
 
-from scrapers.eiir import scraper as m  # noqa: E402
+from app.core.concurrency import MSG_STOPPING, CapacityBusy, busy_message  # noqa: E402
+from scrapers.eiir import scraper as m, turns  # noqa: E402
+from scrapers.eiir.models import EiirResult  # noqa: E402
 from scrapers.eiir.tests.test_pagination import (  # noqa: E402
-    CLIENT_DOB, SITE_ERROR_PAGE, FakeRegister, _fake_playwright)
+    CLIENT_DOB, SITE_ERROR_PAGE, FakePace, FakeRegister, _fake_playwright, inline)
 from scrapers.mouseprice_pace import Pace  # noqa: E402
 
 FORM = ('<title>Search</title><input id="searchTerm"><button id="searchButton" '
@@ -54,50 +57,29 @@ class NoFormRegister(FakeRegister):
 
 
 class SearchFormTests(unittest.TestCase):
-    def run_with(self, page, seconds_per_page=0):
-        clock = [1000.0]
-        real = page.goto
-
-        def goto(url, **kw):
-            clock[0] += seconds_per_page
-            return real(url, **kw)
-        page.goto = goto
+    def run_with(self, page):
         with mock.patch.object(m, "sync_playwright", _fake_playwright(page)), \
                 mock.patch.object(m, "upload_screenshot_to_s3_sync", return_value="s3://x"), \
-                mock.patch.object(m.EiirScraper, "_wait_turn", return_value=False), \
                 mock.patch.object(m, "debug_artifacts_enabled", return_value=False), \
-                mock.patch.object(m.time, "monotonic", lambda: clock[0]), \
-                mock.patch.object(m.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s)):
-            out = m.EiirScraper().lookup("Jane", "Zebedee", dob=CLIENT_DOB)
-        self.seconds = clock[0] - 1000
-        return out
+                mock.patch.object(m.time, "sleep"):
+            return m.EiirScraper().lookup("Jane", "Zebedee", dob=CLIENT_DOB)
 
-    def test_one_missing_form_is_tried_again(self):
-        out = self.run_with(NoFormRegister(1, pages=1, total=10, client_on=1))
-        self.assertEqual((out.error, out.verdict), (None, "currently_in_iva"))
+    def test_a_missing_form_is_one_visit_and_says_so(self):
+        for shown, refused in ((False, "no page"), (True, "error page")):
+            with self.subTest(refused=refused):
+                page = NoFormRegister(99, error_page_shown=shown, pages=1, total=10)
+                with self.assertLogs(m.logger, "WARNING") as logs:
+                    out = self.run_with(page)
+                self.assertEqual((page.form_visits, out.refused), (1, refused))
+                self.assertIn("did not show its search page", out.error)
+                self.assertEqual((out.verdict, out.records), ("", []))
+                self.assertIn("title 'Blocked'", "\n".join(logs.output))
+                self.assertNotIn("Zebedee", "\n".join(logs.output))
+                self.assertNotIn("refused", out.to_dict())          # the response is unchanged
 
-    def test_a_form_that_never_comes_is_an_error_within_20_seconds(self):
-        page = NoFormRegister(99, pages=1, total=10)
-        with self.assertLogs(m.logger, "WARNING") as logs:
-            out = self.run_with(page)
-        self.assertEqual(page.form_visits, 2)
-        self.assertLess(self.seconds, 20)
-        self.assertIn("did not show its search page", out.error)
-        self.assertEqual((out.verdict or "", out.records), ("", []))
-        self.assertIn("title 'Blocked'", "\n".join(logs.output))
-        self.assertNotIn("Zebedee", "\n".join(logs.output))
-
-    def test_the_sites_error_page_is_tried_four_times(self):
-        page = NoFormRegister(3, error_page_shown=True, pages=1, total=10, client_on=1)
-        self.assertEqual(self.run_with(page).verdict, "currently_in_iva")
-        page = NoFormRegister(99, error_page_shown=True, pages=1, total=10)
-        self.assertIn("did not show its search page", self.run_with(page).error)
-        self.assertEqual(page.form_visits, 4)
-
-    def test_time_lost_to_a_missing_form_never_makes_a_false_clear(self):
-        out = self.run_with(NoFormRegister(1, pages=40, total=400), seconds_per_page=3)
-        self.assertTrue(out.truncated)
-        self.assertIn("ran out of time", out.error)
+    def test_a_good_search_is_not_refused(self):
+        out = self.run_with(NoFormRegister(0, pages=1, total=10, client_on=1))
+        self.assertEqual((out.refused, out.error, out.verdict), ("", None, "currently_in_iva"))
 
 
 class RealBrowserTests(unittest.TestCase):
@@ -126,37 +108,143 @@ class RealBrowserTests(unittest.TestCase):
             browser.close()
 
 
-class GapTests(unittest.TestCase):
+class TurnTests(unittest.TestCase):
+    """`turns.py` on a real event loop, 20 times faster than life."""
+    SPEED = 20
+
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.pace = Pace(Path(tmp.name), gap=m.GAP, site="EIIR", max_wait_s=1.5)
-        for patch in (mock.patch.object(m, "PACE", self.pace),
-                      mock.patch.dict(os.environ, {"EIIR_GAP_SECONDS": "1"})):
+        self.start = time.monotonic()
+        self.pace = FakePace(_LiveClock(self), gap=4)
+        real_sleep, real = asyncio.sleep, time.monotonic
+        clock = mock.Mock(monotonic=lambda: self.now())
+        for patch in (mock.patch.object(turns, "PACE", self.pace), mock.patch.object(turns, "time", clock),
+                      mock.patch.object(turns, "asyncio", mock.Mock(
+                          sleep=lambda s: real_sleep(s / self.SPEED)))):
             patch.start()
             self.addCleanup(patch.stop)
+        self.sleep = lambda s: real_sleep(s / self.SPEED)
 
-    def test_searches_start_a_gap_apart_and_say_that_they_waited(self):
-        self.assertFalse(m.EiirScraper._wait_turn())
-        started = time.monotonic()
-        self.assertTrue(m.EiirScraper._wait_turn())
-        self.assertGreater(time.monotonic() - started, 0.8)
+    def now(self):
+        return (time.monotonic() - self.start) * self.SPEED
 
-    def test_a_turn_too_far_away_goes_ahead(self):
-        self.pace.refused("60")
-        with self.assertLogs(m.logger, "WARNING"):
-            self.assertFalse(m.EiirScraper._wait_turn())
+    def together(self, count, visit):
+        """`count` searches at once, at most 4 in a browser. Each answer is its
+        result or CapacityBusy, with the time it took."""
+        async def one(slots):
+            async def once():
+                async with slots:
+                    return await visit()
+            try:
+                out = await turns.search(once, 0.0, lambda: False, inline)
+            except CapacityBusy as exc:
+                out = exc
+            return out, self.now()
 
-    def test_default_and_every_try_takes_a_turn(self):
-        self.assertEqual((m.GAP.default, m.GAP.maximum), (2, 10))
-        page = NoFormRegister(1, error_page_shown=True, pages=1, total=10)
-        with mock.patch.object(m, "sync_playwright", _fake_playwright(page)), \
-                mock.patch.object(m, "upload_screenshot_to_s3_sync", return_value="s3://x"), \
-                mock.patch.object(m, "debug_artifacts_enabled", return_value=False), \
-                mock.patch.object(m, "SEARCH_RETRY_PAUSES", (0, 0, 0)), \
-                mock.patch.object(m.EiirScraper, "_wait_turn", return_value=False) as turn:
-            m.EiirScraper().lookup("Jane", "Doe", dob=CLIENT_DOB)
-        self.assertEqual(turn.call_count, 2)
+        async def go():
+            slots = asyncio.Semaphore(4)
+            return await asyncio.gather(*(one(slots) for _ in range(count)))
+        return asyncio.run(go())
+
+    def test_a_register_that_blocks_quick_visitors_answers_all_eight(self):
+        # As on 2026-12-29: visits closer than 3s apart are refused.
+        last, starts = [-99.0], []
+
+        async def visit():
+            now = self.now()
+            starts.append(now)
+            quick, last[0] = now - last[0] < 3, now
+            await self.sleep(2.5)
+            out = EiirResult()
+            out.refused = "error page" if quick else ""
+            return out
+        got = self.together(8, visit)
+        self.assertEqual([r.refused for r, _ in got], [""] * 8)
+        self.assertEqual(len(starts), 8)
+        self.assertLess(max(t for _, t in got), 45)
+
+    def test_after_a_refusal_nobody_visits_during_the_pause(self):
+        starts = []
+
+        async def visit():
+            starts.append(self.now())
+            out = EiirResult(error="x")
+            out.refused = "error page" if len(starts) == 1 else ""
+            return out
+        got = self.together(3, visit)
+        self.assertEqual([r.refused for r, _ in got], [""] * 3)
+        self.assertGreater(starts[1] - starts[0], turns.REFUSED_PAUSE_SECONDS - 0.5)
+
+    def test_a_block_that_does_not_end_is_an_error_inside_cats_time(self):
+        async def visit():
+            await self.sleep(1)
+            out = EiirResult(error="refused")
+            out.refused = "error page"
+            return out
+        for out, seconds in self.together(8, visit):
+            self.assertTrue(isinstance(out, CapacityBusy) or out.error == "refused")
+            self.assertLess(seconds, 55)
+
+    def test_no_page_at_all_is_tried_twice(self):
+        visits = []
+
+        async def visit():
+            visits.append(1)
+            out = EiirResult(error="x")
+            out.refused = "no page"
+            return out
+        self.assertEqual(self.together(1, visit)[0][0].error, "x")
+        self.assertEqual(len(visits), 2)
+
+    def test_a_normal_search_does_not_wait_and_is_passed_on_unchanged(self):
+        made = EiirResult(verdict="not_on_register")
+
+        async def visit():
+            return made
+        out, seconds = self.together(1, visit)[0]
+        self.assertIs(out, made)
+        self.assertLess(seconds, 3)
+
+    def test_a_search_that_raises_and_a_stopping_worker(self):
+        async def broken():
+            raise RuntimeError("boom")
+        with self.assertRaisesRegex(RuntimeError, "boom"):
+            asyncio.run(turns.search(broken, 0.0, lambda: False, inline))
+        with self.assertRaises(CapacityBusy) as caught:
+            asyncio.run(turns.search(broken, 0.0, lambda: True, inline))
+        self.assertEqual(busy_message(caught.exception), MSG_STOPPING)
+
+    def test_a_broken_pace_file_never_stops_a_search(self):
+        self.pace.take_turn = mock.Mock(side_effect=PermissionError())
+        made = EiirResult()
+
+        async def visit():
+            return made
+        with self.assertLogs(turns.logger, "WARNING"):
+            self.assertIs(self.together(1, visit)[0][0], made)
+
+    def test_no_turn_in_time_is_the_usual_busy_text(self):
+        self.pace.next_at = 1000.0
+        out, _ = self.together(1, None)[0]
+        self.assertTrue(busy_message(out).startswith("Service busy: no capacity became free within "))
+
+
+class _LiveClock:
+    def __init__(self, test):
+        self.test = test
+
+    def __getitem__(self, _key):
+        return self.test.now()
+
+
+class SettingTests(unittest.TestCase):
+    def test_the_gap_and_the_real_shared_file(self):
+        self.assertEqual((turns.GAP.default, turns.GAP.minimum, turns.GAP.maximum), (4, 0, 10))
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"EIIR_GAP_SECONDS": "4"}):
+            a, b = (Pace(Path(tmp) / "eiir", gap=turns.GAP, site="EIIR") for _ in range(2))
+            self.assertEqual(a.take_turn(), 0)
+            self.assertAlmostEqual(b.take_turn(), 4, delta=0.5)     # the other worker
+            a.pause(12)
+            self.assertAlmostEqual(b.take_turn(), 12, delta=0.5)
 
 
 if __name__ == "__main__":

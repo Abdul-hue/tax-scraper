@@ -38,11 +38,11 @@ def _isolated_lock_dir():
 
 @pytest.fixture(autouse=True, scope="session")
 def _no_eiir_gap(tmp_path_factory):
-    from scrapers.eiir import scraper
+    from scrapers.eiir import turns
     from scrapers.mouseprice_pace import Pace
     patch = pytest.MonkeyPatch()
     patch.setenv("EIIR_GAP_SECONDS", "0")
-    patch.setattr(scraper, "PACE", Pace(tmp_path_factory.mktemp("eiir_pace"), gap=scraper.GAP, site="EIIR"))
+    patch.setattr(turns, "PACE", Pace(tmp_path_factory.mktemp("eiir_pace"), gap=turns.GAP, site="EIIR"))
     yield
     patch.undo()
 

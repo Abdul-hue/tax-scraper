@@ -11,8 +11,8 @@ It used to read page 1 only: a live "John Smith" search (Dec 2026) returned
     `truncated` says more exist;
   * the register's own count lands in `total_records`;
   * the site's intermittent "The specified URL cannot be found." page is
-    retried, never read as "nobody found"; if it keeps coming (4 times for the
-    search, twice for a later page) the search errors (CAT asks for a re-run)
+    retried, never read as "nobody found"; if it keeps coming (until time is
+    up for the search, twice for a later page) the search errors (CAT asks for a re-run)
     unless the client was already matched;
   * a DOB match's case page is always opened; near hits' only on a one-page
     (or DOB-less, capped) search, to stay inside CAT's 60s timeout;
@@ -23,6 +23,7 @@ Run from backend/:
 """
 from __future__ import annotations
 
+import asyncio
 import sys
 import unittest
 from pathlib import Path
@@ -31,6 +32,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from scrapers.eiir import scraper as scraper_mod                   # noqa: E402
+from scrapers.eiir import turns                                    # noqa: E402
 from scrapers.eiir.parser import (                                 # noqa: E402
     parse_next_page_url, parse_results, parse_total_records,
 )
@@ -147,6 +149,27 @@ def _fake_playwright(page):
     return mock.MagicMock(return_value=cm)
 
 
+class FakePace:
+    """`turns.PACE` on a fake clock, without a file."""
+
+    def __init__(self, clock: dict, gap: float = 4):
+        self.clock, self.gap, self.next_at = clock, gap, 0.0
+
+    def take_turn(self) -> float:
+        now = self.clock["now"]
+        if self.next_at > now:
+            return self.next_at - now
+        self.next_at = now + self.gap
+        return 0.0
+
+    def pause(self, seconds: float) -> None:
+        self.next_at = max(self.next_at, self.clock["now"] + seconds)
+
+
+async def inline(fn, *args):
+    return fn(*args)
+
+
 class ReadsEveryPage(unittest.TestCase):
 
     def _run(self, page: FakeRegister, dob: str = CLIENT_DOB, seconds_per_page: float = 0.0,
@@ -172,9 +195,23 @@ class ReadsEveryPage(unittest.TestCase):
              mock.patch.object(scraper_mod.time, "sleep", sleep), \
              mock.patch.object(scraper_mod.os, "makedirs"), \
              mock.patch("builtins.open", mock.mock_open()):
-            result = scraper_mod.EiirScraper().search(
-                scraper_mod.EiirQuery(forename="John", surname="Smith", dob=dob, follow_details=True),
-                arrival=None if waited is None else clock["now"] - waited)
+            arrival = clock["now"] - (waited or 0)
+            self.visits = []
+
+            async def once():
+                self.visits.append(clock["now"] - 1000.0)
+                return scraper_mod.EiirScraper().search(
+                    scraper_mod.EiirQuery(forename="John", surname="Smith", dob=dob, follow_details=True),
+                    arrival=arrival)
+
+            async def fake_sleep(seconds):
+                sleep(seconds)
+
+            async def go():
+                with mock.patch.object(turns.asyncio, "sleep", fake_sleep), \
+                        mock.patch.object(turns, "PACE", FakePace(clock)):
+                    return await turns.search(once, arrival, lambda: False, inline)
+            result = asyncio.run(go())
             self.seconds = clock["now"] - 1000.0
             return result
 
@@ -269,23 +306,23 @@ class ReadsEveryPage(unittest.TestCase):
         self.assertIsNone(result.error)
         self.assertEqual(result.verdict, "currently_in_iva")
 
-    def test_the_search_is_tried_four_times_with_longer_pauses(self):
-        page = FakeRegister(pages=1, total=10, client_on=1, error_page={1: 3})
-        result = self._run(page, seconds_per_page=2)
+    def test_a_refused_search_waits_for_the_pause_then_tries_again(self):
+        page = FakeRegister(pages=1, total=10, client_on=1, error_page={1: 2})
+        result = self._run(page, seconds_per_page=0.2)
 
         self.assertIsNone(result.error)
         self.assertEqual(result.verdict, "currently_in_iva")
-        self.assertEqual(self.pauses[0], 2)
-        self.assertTrue(4 <= self.pauses[1] <= 5 and 8 <= self.pauses[2] <= 10, self.pauses)
+        self.assertEqual(len(self.visits), 3)
+        for a, b in zip(self.visits, self.visits[1:]):
+            self.assertGreaterEqual(b - a, turns.REFUSED_PAUSE_SECONDS)
 
     def test_no_further_try_without_time_for_it(self):
-        # 15s a load: after two tries 13s are left, too few for a pause and a try.
-        page = FakeRegister(pages=1, total=10, client_on=1, error_page={1: 9})
-        result = self._run(page, seconds_per_page=15)
+        page = FakeRegister(pages=1, total=10, client_on=1, error_page={1: 99})
+        result = self._run(page, seconds_per_page=2)
 
         self.assertIn("error page", result.error)
-        self.assertEqual(self.pauses, [2])
-        self.assertEqual(self.seconds, 32)
+        self.assertLessEqual(max(self.visits), turns.LAST_START_SECONDS)
+        self.assertLess(self.seconds, 55)
 
     def test_a_late_try_never_waits_past_the_limit(self):
         page = FakeRegister(pages=1, total=10, client_on=1, error_page={1: 2})
@@ -293,9 +330,9 @@ class ReadsEveryPage(unittest.TestCase):
         real = page.goto
         page.goto = lambda url, **kw: (timeouts.append(kw["timeout"]) if url == scraper_mod.SEARCH_URL
                                        else None, real(url, **kw))
-        self._run(page, seconds_per_page=8)
-        self.assertEqual(timeouts[:2], [45000, 45000])
-        self.assertLess(timeouts[2], 30000)
+        self._run(page, seconds_per_page=1)
+        self.assertEqual(timeouts[0], 45000)
+        self.assertLess(timeouts[2], 31000)
 
     def test_waiting_up_to_ten_seconds_changes_nothing(self):
         for waited in (None, 0, 10):
@@ -317,14 +354,14 @@ class ReadsEveryPage(unittest.TestCase):
         self.assertEqual((short.error, short.verdict), (None, "not_on_register"))
 
     def test_extra_tries_that_leave_pages_unread_are_an_error_not_a_clear(self):
-        result = self._run(FakeRegister(pages=40, total=400, error_page={1: 2}), seconds_per_page=3)
+        result = self._run(FakeRegister(pages=40, total=400, error_page={1: 1}), seconds_per_page=3)
         self.assertTrue(result.truncated)
         self.assertIn("ran out of time", result.error)
 
     def test_site_error_page_for_every_try_is_an_error_not_a_clear(self):
-        page = FakeRegister(pages=1, total=10, client_on=1, error_page={1: 4})
+        page = FakeRegister(pages=1, total=10, client_on=1, error_page={1: 99})
         result = self._run(page)
-        self.assertEqual(len(self.pauses), 3)
+        self.assertGreater(len(self.visits), 1)
 
         self.assertIn("error page", result.error)
         self.assertEqual(result.records, [])

@@ -1,6 +1,6 @@
 from __future__ import annotations
 from dataclasses import dataclass, field, asdict
-from typing import Optional
+from typing import ClassVar, Optional
 import json
 
 
@@ -67,6 +67,10 @@ class EiirResult:
     truncated: bool = False
     screenshot_url: Optional[str] = None
     error: Optional[str] = None
+
+    #: Why the register would not take the search ("error page" or "no page"), for
+    #: `turns.py`. Not a field: never in `to_dict()`, so never in the response.
+    refused: ClassVar[str] = ""
 
     @property
     def success(self) -> bool:
